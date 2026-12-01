@@ -1969,6 +1969,58 @@ Rectangle {
     // ── Bottom-left overlay: profiler HUD ─────────────────────────────
     // Engineering-only HUD; toggled from the bottom-right settings menu's
     // Profiler switch. Renders as a static overlay anchored at the
+    // ScanHub link (#795): engineering mode only, once a scan has been
+    // sent this session (or while the first one is on its way). Bottom-left,
+    // stacked above the profiler HUD when that is showing. Clicking opens
+    // the scan in the ScanHub viewer; it fills in once ScanHub has
+    // processed the upload.
+    Rectangle {
+        id: scanhubChip
+        objectName: "scanhubChip"
+        visible: MotionInterface.appConfig.engineeringMode === true
+                 && MotionInterface.scanhubAvailable === true
+                 && (!!MotionInterface.scanhubLastUrl || MotionInterface.scanhubBusy === true)
+        anchors.left: parent.left
+        anchors.leftMargin: viewer._overlayEdgeMarginPx
+        anchors.bottom: profileHud.visible ? profileHud.top : parent.bottom
+        anchors.bottomMargin: profileHud.visible ? 6 : viewer._overlayBottomMarginPx
+        z: 6
+        width: scanhubChipText.implicitWidth + 20
+        height: scanhubChipText.implicitHeight + 10
+        radius: height / 2
+        color: Qt.rgba(0.10, 0.10, 0.12, 0.85)
+        border.color: "#4A90E2"
+        border.width: 1
+
+        Text {
+            id: scanhubChipText
+            anchors.centerIn: parent
+            font.pixelSize: 12
+            color: "#E0E6ED"
+            text: {
+                var url = MotionInterface.scanhubLastUrl || ""
+                var id = url.substring(url.lastIndexOf("/") + 1)
+                if (MotionInterface.scanhubBusy === true)
+                    return id ? "Uploading to ScanHub…  last: " + id : "Uploading to ScanHub…"
+                return "ScanHub ↗  " + id
+            }
+        }
+        MouseArea {
+            anchors.fill: parent
+            enabled: !!MotionInterface.scanhubLastUrl
+            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: Qt.openUrlExternally(MotionInterface.scanhubLastUrl)
+        }
+        ToolTip.visible: scanhubChipMouse.containsMouse
+        ToolTip.text: MotionInterface.scanhubLastUrl || ""
+        MouseArea {
+            id: scanhubChipMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.NoButton
+        }
+    }
+
     // bottom-left corner of the plot grid, with the same rim margin as
     // the other overlays.
     Rectangle {

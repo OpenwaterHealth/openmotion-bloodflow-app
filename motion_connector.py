@@ -1145,6 +1145,10 @@ class MotionConnector(QObject):
     _scanOutcomeWarningSignal = pyqtSignal(str, str)
     # Worker->main: scan-end auto-export result (#598), (ok, path-or-reason).
     _autoExportFinishedSignal = pyqtSignal(bool, str)
+    # ScanHub (#795): notify for the scanhub* properties, and the worker's
+    # result marshalled to the GUI thread: (label, ok, url, message).
+    scanhubChanged = pyqtSignal()
+    _scanhubUploadDoneSignal = pyqtSignal(str, bool, str, str)
 
     configProgress = pyqtSignal(int)
     configLog = pyqtSignal(str)
@@ -1476,6 +1480,13 @@ class MotionConnector(QObject):
         # connect handler below). Surfaced to QML as ``consoleFanOn`` and
         # toggled via ``setConsoleFan``.
         self._console_fan_on: bool = True
+        # ScanHub uploads (#795): engineering-mode auto-upload of every
+        # finished scan. One worker so uploads never overlap; state is
+        # surfaced to QML through the scanhub* properties.
+        self._scanhub_queue = None      # queue.Queue, worker started lazily
+        self._scanhub_pending = 0       # jobs queued or running (GUI thread)
+        self._scanhub_status = ""
+        self._scanhub_last_url = ""
         # Per-device firmware version strings (e.g. "v1.2.3"), populated on
         # connect by _log_device_stats and cleared on disconnect. Surfaced
         # to QML as console/left/rightSensorFirmwareVersion for the Settings
@@ -2395,6 +2406,36 @@ class MotionConnector(QObject):
     @pyqtProperty(str, notify=firmwareUpdateInfoChanged)
     def rightSensorFirmwareLatest(self) -> str:
         return self._firmware_latest["right"]
+
+    # ── ScanHub (#795) ────────────────────────────────────────────────
+    @pyqtProperty(bool, constant=True)
+    def scanhubAvailable(self) -> bool:
+        """Whether this build may upload to ScanHub at all: Research builds
+        only, so a clinical export (patient data) never leaves the machine.
+        The Engineering card's ScanHub block shows only when True."""
+        return self._app_config.get("clinicalMode") is not True
+
+    @pyqtProperty(bool, notify=scanhubChanged)
+    def scanhubTokenSet(self) -> bool:
+        return bool(self._scanhub_token())
+
+    @pyqtProperty(bool, notify=scanhubChanged)
+    def scanhubBusy(self) -> bool:
+        return self._scanhub_pending > 0
+
+    @pyqtProperty(str, notify=scanhubChanged)
+    def scanhubStatus(self) -> str:
+        """One line on the last upload ('' before the first)."""
+        return self._scanhub_status
+
+    @pyqtProperty(str, notify=scanhubChanged)
+    def scanhubLastUrl(self) -> str:
+        """ScanHub viewer link of the last scan uploaded this session."""
+        return self._scanhub_last_url
+
+    @pyqtProperty(str, constant=True)
+    def scanhubViewerUrl(self) -> str:
+        return str(self._app_config.get("scanhubViewerUrl") or "")
 
     @pyqtProperty(bool, notify=consoleFanChanged)
     def consoleFanOn(self) -> bool:
@@ -4956,6 +4997,180 @@ class MotionConnector(QObject):
             self.notify(f"Automatic CSV export failed: {detail}", "warning",
                         duration_ms=0, tag="scan-auto-export")
 
+    # ── ScanHub upload (#795) ───────────────────────────────────────────
+    # The protocol and the per-scan job live in utils/scanhub.py; this is
+    # the gate, the token, the single worker and the QML state.
+    SCANHUB_TOKEN_KEY = "scanhubToken"
+
+    def _scanhub_token(self) -> str:
+        """The personal access token, read from the settings table. Kept
+        out of the app config on purpose: the config is dumped by the
+        startup report, diffed into the audit log and handed to QML."""
+        store = getattr(self, "_settings_store", None)
+        if store is None:
+            return ""
+        value = store.load().get(self.SCANHUB_TOKEN_KEY)
+        return value.strip() if isinstance(value, str) else ""
+
+    @pyqtSlot(str)
+    def setScanhubToken(self, token: str) -> None:
+        """Save (or with '' forget) the ScanHub access token. Audited
+        without the value."""
+        store = getattr(self, "_settings_store", None)
+        token = (token or "").strip()
+        if store is None or not store.enabled:
+            self.notify("Cannot save the ScanHub token: the settings store "
+                        "is unavailable.", "warning", tag="scanhub")
+            return
+        if token:
+            store.save({self.SCANHUB_TOKEN_KEY: token})
+        else:
+            store.delete([self.SCANHUB_TOKEN_KEY])
+        self._audit.log("scanhub_token_changed", {"set": bool(token)})
+        logger.info("ScanHub: access token %s", "saved" if token else "cleared")
+        self.scanhubChanged.emit()
+
+    def _scanhub_enabled(self) -> bool:
+        """Auto-upload gate, re-checked at every scan end: engineering mode
+        on, a Research build, the switch on and a token saved."""
+        cfg = self._app_config
+        return (cfg.get("engineeringMode") is True
+                and cfg.get("clinicalMode") is not True
+                and cfg.get("scanhubAutoUpload") is True
+                and bool(self._scanhub_token()))
+
+    def _scanhub_client(self):
+        from utils import scanhub
+        return scanhub.ScanhubClient(
+            str(self._app_config.get("scanhubUploadUrl") or ""),
+            self._scanhub_token(), scanhub.default_uploader(),
+            str(self._app_config.get("scanhubCollection") or ""))
+
+    def _scanhub_submit(self, labels, batch: bool) -> threading.Event:
+        """Queue one job for the single ScanHub worker, a daemon thread
+        started on first use (daemon so an upload in flight never holds up
+        quitting; "Upload all scans" re-sends whatever it cut short).
+        Each job ends in exactly one _scanhubUploadDoneSignal. Returns an
+        Event set when the job is finished, for tests."""
+        import queue
+        if self._scanhub_queue is None:
+            self._scanhub_queue = queue.Queue()
+            threading.Thread(target=self._scanhub_worker_loop,
+                             name="scanhub-upload", daemon=True).start()
+        finished = threading.Event()
+        self._scanhub_pending += 1
+        self.scanhubChanged.emit()
+        self._scanhub_queue.put((list(labels), batch, finished))
+        return finished
+
+    def _scanhub_worker_loop(self) -> None:
+        while True:
+            labels, batch, finished = self._scanhub_queue.get()
+            try:
+                self._scanhub_upload_worker(labels, batch)
+            finally:
+                finished.set()
+
+    def _maybe_upload_scan_to_scanhub(self, session_label: str):
+        """Queue the just-finished scan when the gate allows. Returns the
+        job's Event (None when nothing was queued) so tests can wait."""
+        if not session_label or not self._scanhub_enabled():
+            return None
+        return self._scanhub_submit([session_label], False)
+
+    @pyqtSlot()
+    def uploadAllScansToScanhub(self) -> None:
+        """Settings → Engineering → ScanHub → "Upload all scans": every
+        saved scan, oldest first. Files ScanHub already has cost one status
+        call each, so a re-run only sends what is missing."""
+        if self._app_config.get("clinicalMode") is True:
+            return
+        if not self._scanhub_token():
+            self.notify("Save a ScanHub access token first.", "warning",
+                        tag="scanhub")
+            return
+        db_path = getattr(self._interface, "scan_db_path", None)
+        labels = []
+        try:
+            from omotion.ScanDatabase import ScanDatabase
+            if db_path:
+                with ScanDatabase(db_path) as db:
+                    labels = [s.get("session_label") for s in db.iter_sessions()
+                              if s.get("session_label")]
+        except Exception:
+            logger.exception("ScanHub: could not list the saved scans")
+        if not labels:
+            self.notify("No saved scans to upload.", "info", tag="scanhub")
+            return
+        self.notify(f"Uploading {len(labels)} scan(s) to ScanHub…", "info",
+                    tag="scanhub")
+        self._scanhub_submit(labels, True)
+
+    def _scanhub_upload_worker(self, labels, batch: bool) -> None:
+        """Worker body: upload each scan, report each (single) or a summary
+        (batch) through _scanhubUploadDoneSignal. Never raises."""
+        from utils import scanhub
+        staging = os.path.join(self._data_root, "scanhub-staging")
+        done = failed = 0
+        last_url, last_msg = "", ""
+        client = None
+        try:
+            client = self._scanhub_client()
+            client.check_access()
+            for label in labels:
+                up = scanhub.upload_scan(
+                    client, session_label=label,
+                    export_csv=lambda out, _l=label:
+                        self._auto_export_scan_csv_sync(_l, out),
+                    data_dir=self._data_root, staging_dir=staging,
+                    viewer_url=str(self._app_config.get("scanhubViewerUrl") or ""),
+                    log_path=self.appLogPath())
+                r = up.result
+                if up.ok:
+                    done += 1
+                    last_url = up.url or last_url
+                    last_msg = (f"{label}: {r.sent_files} sent, "
+                                f"{r.skipped_files} already on ScanHub")
+                    logger.info("ScanHub: uploaded %s (%d sent, %d already "
+                                "there, %d bytes) -> %s", label, r.sent_files,
+                                r.skipped_files, r.sent_bytes, up.url)
+                else:
+                    failed += 1
+                    last_msg = f"{label}: " + (up.error or "; ".join(r.failures[:3]))
+                    logger.warning("ScanHub: upload of %s failed: %s", label,
+                                   up.error or r.failures)
+                if not batch:
+                    self._scanhubUploadDoneSignal.emit(
+                        label, up.ok, up.url, last_msg)
+            if batch:
+                ok = failed == 0
+                msg = (f"ScanHub: {done} scan(s) uploaded"
+                       + (f", {failed} failed (last: {last_msg})" if failed else ""))
+                self._scanhubUploadDoneSignal.emit("", ok, last_url, msg)
+        except Exception as exc:
+            logger.warning("ScanHub upload failed", exc_info=True)
+            self._scanhubUploadDoneSignal.emit(
+                "" if batch else labels[0], False, "", str(exc) or type(exc).__name__)
+        finally:
+            if client is not None:
+                client.close()
+
+    def _on_scanhub_upload_done(self, label: str, ok: bool, url: str,
+                                message: str) -> None:
+        """GUI thread: update the ScanHub state and toast the result."""
+        self._scanhub_pending = max(0, self._scanhub_pending - 1)
+        if url:
+            self._scanhub_last_url = url
+        self._scanhub_status = message
+        self.scanhubChanged.emit()
+        if ok:
+            text = (f"Uploaded to ScanHub: {url}" if label and url
+                    else message)
+            self.notify(text, "success", duration_ms=8000, tag="scanhub")
+        else:
+            self.notify(f"ScanHub upload failed: {message}", "warning",
+                        duration_ms=0, tag="scanhub")
+
     @pyqtSlot(str, result=int)
     @pyqtSlot(str, str, result=int)
     @pyqtSlot(str, str, int, result=int)
@@ -5655,6 +5870,9 @@ class MotionConnector(QObject):
             # CSV, on its own thread so the scan-done flow isn't held up
             # by a multi-second materialize.
             self._maybe_auto_export_scan_csv(session_label)
+            # Engineering mode: send the scan to ScanHub (#795), after the
+            # auto-export so both read the same saved session.
+            self._maybe_upload_scan_to_scanhub(session_label)
 
             # Interrupted-scan outcome. An interrupted scan loses its open
             # interval; one that ends before any interval closes saves
@@ -7640,6 +7858,7 @@ class MotionConnector(QObject):
         # on the GUI thread (same marshalling pattern as _pastScanBuffersReady).
         self._scanOutcomeWarningSignal.connect(self._on_scan_outcome_warning)
         self._autoExportFinishedSignal.connect(self._on_auto_export_finished)
+        self._scanhubUploadDoneSignal.connect(self._on_scanhub_upload_done)
 
     def _ft_thresholds(self):
         """``CalibrationThresholds`` from the ft_* config values, falling
