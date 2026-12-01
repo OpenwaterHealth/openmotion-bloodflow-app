@@ -1871,6 +1871,120 @@ Item {
                         Item { Layout.fillWidth: true }
                     }
 
+                    // ── ScanHub (#795) ───────────────────────────────────
+                    // Research builds only (scanhubAvailable). With a token
+                    // saved and the switch on, every scan finished in
+                    // engineering mode is uploaded in the background; the
+                    // connector re-checks the gate at each scan end.
+                    Rectangle {
+                        visible: MotionInterface.scanhubAvailable === true
+                        Layout.fillWidth: true; height: 1; color: root.colBorderSoft
+                    }
+                    Text {
+                        visible: MotionInterface.scanhubAvailable === true
+                        text: "ScanHub"
+                        color: root.colTextPri
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    FieldRow {
+                        visible: MotionInterface.scanhubAvailable === true
+                        label: "ScanHub token"
+                        TextField {
+                            id: scanhubTokenField
+                            objectName: "scanhubTokenField"
+                            Accessible.name: "ScanHub token"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            font.pixelSize: 12
+                            echoMode: TextInput.Password
+                            color: root.colTextPri
+                            placeholderText: MotionInterface.scanhubTokenSet
+                                ? "Saved (type a new one to replace it)"
+                                : "Personal access token from ScanHub → Account"
+                            background: Rectangle {
+                                color: root.colBgInput; radius: 4
+                                border.color: scanhubTokenField.activeFocus ? root.colAccent : root.colBorderSoft
+                                border.width: 1
+                            }
+                        }
+                        ActionButton {
+                            text: "Save"
+                            Layout.preferredWidth: 70
+                            enabled: scanhubTokenField.text.length > 0
+                            onClicked: {
+                                MotionInterface.setScanhubToken(scanhubTokenField.text)
+                                scanhubTokenField.text = ""
+                            }
+                        }
+                        ActionButton {
+                            text: "Clear"
+                            Layout.preferredWidth: 70
+                            visible: MotionInterface.scanhubTokenSet
+                            hoverColor: "#C0392B"
+                            onClicked: MotionInterface.setScanhubToken("")
+                        }
+                    }
+                    FieldRow {
+                        visible: MotionInterface.scanhubAvailable === true
+                        label: "Upload scans"
+                        PillSwitch {
+                            objectName: "scanhubAutoUploadSwitch"
+                            Accessible.name: "Upload scans to ScanHub"
+                            checked: MotionInterface.appConfig.scanhubAutoUpload === true
+                            onToggled: MotionInterface.setConfig("scanhubAutoUpload", checked)
+                        }
+                        Text {
+                            text: MotionInterface.appConfig.scanhubAutoUpload !== true ? "Off"
+                                  : MotionInterface.scanhubTokenSet ? "On — every scan, when it ends"
+                                  : "On, but no token saved"
+                            color: MotionInterface.appConfig.scanhubAutoUpload === true
+                                   && MotionInterface.scanhubTokenSet ? root.colAccent : root.colTextMuted
+                            font.pixelSize: 12
+                        }
+                        Item { Layout.fillWidth: true }
+                        ActionButton {
+                            text: MotionInterface.scanhubBusy ? "Uploading…" : "Upload all scans"
+                            Layout.preferredWidth: 130
+                            enabled: MotionInterface.scanhubTokenSet && !MotionInterface.scanhubBusy
+                            onClicked: MotionInterface.uploadAllScansToScanhub()
+                        }
+                        ActionButton {
+                            text: "Open ScanHub"
+                            Layout.preferredWidth: 110
+                            onClicked: Qt.openUrlExternally(MotionInterface.scanhubViewerUrl)
+                        }
+                    }
+                    FieldRow {
+                        visible: MotionInterface.scanhubAvailable === true
+                                 && (!!MotionInterface.scanhubStatus || !!MotionInterface.scanhubLastUrl)
+                        label: "Last upload"
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                objectName: "scanhubLastUrlText"
+                                visible: MotionInterface.scanhubLastUrl !== ""
+                                Layout.fillWidth: true
+                                elide: Text.ElideMiddle
+                                textFormat: Text.StyledText
+                                text: "<a href=\"" + MotionInterface.scanhubLastUrl + "\">"
+                                      + MotionInterface.scanhubLastUrl + "</a>"
+                                linkColor: root.colAccent
+                                font.pixelSize: 12
+                                onLinkActivated: function(link) { Qt.openUrlExternally(link) }
+                            }
+                            Text {
+                                visible: MotionInterface.scanhubStatus !== ""
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: MotionInterface.scanhubStatus
+                                color: root.colTextMuted
+                                font.pixelSize: 11
+                            }
+                        }
+                    }
+
                     Rectangle { Layout.fillWidth: true; height: 1; color: root.colBorderSoft }
                     FieldRow {
                         label: "Engineering mode"
