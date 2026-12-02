@@ -133,12 +133,9 @@ menu. Your changes are saved in `scans.db` and persist across launches.
 | Setting | Default | What it does |
 |---|---|---|
 | Default Camera Configuration: Left / Right Sensor | `0x66` | Which of the 8 cameras on each sensor module are scanned |
-| Display mode | BFI / BVI | Plot BFI/BVI, or raw Mean / Contrast |
-| Time window | 5 s | Width of the realtime plot window (3, 5, 15 or 30 s) |
-| Auto-scale Y-axes | off | Fit the Y-axes to the data instead of the manual bounds |
 | BVI low-pass filter | on | Smooths the **displayed** BVI trace (20 Hz, 1-pole). Stored data is never filtered |
 | Trace colors | BFI `#ffffff`, BVI `#3437db` | Plot trace colors |
-| Manual Plot Bounds | BFI 0–10, BVI 0–10, Mean 0–200, Contrast 0–0.7 | Y-axis ranges used when autoscale is off |
+| Manual Plot Bounds | BFI 0–10, BVI 0–10, Mean 0–200, Contrast 0–0.7 | Y-axis ranges used when the plot's Scale is Fixed |
 | Theme | Liquid Glass | Also Dark Mode or Light Mode |
 | Auto-export CSV | off | Write the same CSV as History → Export CSV to `data/` when each scan ends |
 | Save raw CSV | off | Also write raw histogram CSVs for each scan. **Raw CSV duration** caps how many seconds are written |
@@ -149,8 +146,12 @@ menu. Your changes are saved in `scans.db` and persist across launches.
 |---|---|---|
 | View | Individual | **Individual**: one plot per camera. **Aggregate**: one plot per mirrored camera pair (1+8, 2+7, 3+6, 4+5). **Average**: one averaged plot per sensor module |
 | Scale | Fixed | **Fixed** uses the manual bounds, **Global** fits one shared range per metric, **Per Plot** fits each plot to its own data |
-| Metrics | BFI / BVI | Same choice as Display mode in Settings |
+| Metrics | BFI / BVI | Plot BFI/BVI, or raw Mean / Contrast |
 | Statistics | Off | A pane beside the plots with each plot's live and smoothed value and the left − right difference |
+
+The pill next to the ⋯ button sets how much time the plots show: 5 s, 15 s,
+30 s, 1 min, 5 min, or **Max**, the whole scan (it keeps growing while a scan
+runs). Panning or zooming the plot leaves Max.
 
 All other values (thresholds, timings, firmware flags) are compiled into the app
 in [`config/app_config.py`](config/app_config.py) and change only with a new

@@ -15,8 +15,11 @@ teardown. This mirrors the pattern used by ``test_history`` and
 Three classes:
   TestClinicalMode         (05–21) — keyboard-driven Notes / scan / history flow
   TestClinicalModeMouse    (22–32) — mouse-driven repeat of the same flow
-  TestClinicalModeSettings (33)    — Settings modal: Time Window dropdown
-                                    parametrized over 3/5/15/30s.
+  TestModalExclusivity     (38)    — Settings then Start keeps one modal open
+
+The old TestClinicalModeSettings (33, Settings → Time window × 4) is gone:
+Settings no longer has a Time window row, and that row never changed the
+plot anyway (the plot's own window pill does).
 """
 
 import time
@@ -59,12 +62,7 @@ FORCE_APP_CONFIG = {"clinicalMode": True}
 
 
 SCAN_WAIT       = 200   # seconds to run the long scan (3 min 20 s)
-SHORT_SCAN_WAIT = 120   # seconds to run each Settings-feature scan (2 min)
 STOP_BUFFER     = 15    # seconds to wait after stopping for data to save
-
-# Time window dropdown values shown in the Settings modal (seconds).
-# TestClinicalModeSettings.test_33 parametrizes over each of these.
-TIME_WINDOW_OPTIONS = [3, 5, 15, 30]
 
 
 # Title text rendered by ContactQualityModal as a function of its
@@ -275,96 +273,6 @@ def _assert_scan_started(timeout: int = 180) -> None:
         "during pre-scan, sensor mask doesn't match physical sensors, "
         "or modal stuck in 'checking' past the timeout."
     )
-
-
-def _select_time_window(seconds: int):
-    """Open the 'Time window' dropdown in the Settings modal and select
-    ``<seconds>``.
-
-    Locator strategy (style-guide §6 — UIA before coords):
-      1. Find the 'Time window' label Text via UIA, then click the
-         nearest ComboBox by vertical proximity.
-      2. Fall back to the first ComboBox in the modal if the label
-         can't be found (some Qt accessibility builds don't expose
-         pure-text label elements).
-
-    On the dropdown popup we navigate with keyboard (Home + N×Down +
-    Return) rather than coordinate-clicking the option, so the test
-    is unaffected by dropdown popup positioning.
-    """
-    require_focus()
-    log.info(f"  Selecting Time window = {seconds}s")
-
-    win = uia_window()
-    target_cb = None
-
-    try:
-        labels = win.descendants(title="Time window")
-        if labels:
-            label_cy = (labels[0].rectangle().top
-                        + labels[0].rectangle().bottom) // 2
-            cbs = win.descendants(control_type="ComboBox")
-            if cbs:
-                target_cb = min(
-                    cbs,
-                    key=lambda c: abs(
-                        (c.rectangle().top + c.rectangle().bottom) // 2
-                        - label_cy
-                    ),
-                )
-    except Exception as e:
-        log.warning(f"  Time window label-proximity lookup failed: {e}")
-
-    if target_cb is None:
-        try:
-            cbs = win.descendants(control_type="ComboBox")
-            if cbs:
-                target_cb = cbs[0]
-        except Exception as e:
-            log.warning(f"  ComboBox fallback failed: {e}")
-
-    if target_cb is None:
-        raise RuntimeError(
-            "Could not locate the Time window ComboBox in the Settings "
-            "modal. UIA returned no labelled element and no ComboBox "
-            "descendants — check that the modal is actually open and "
-            "scrolled to the top."
-        )
-
-    rect = target_cb.rectangle()
-    cx = (rect.left + rect.right) // 2
-    cy = (rect.top + rect.bottom) // 2
-    pyautogui.click(cx, cy)
-    time.sleep(0.5)
-
-    idx = TIME_WINDOW_OPTIONS.index(seconds)
-    pyautogui.press("home")
-    time.sleep(0.2)
-    for _ in range(idx):
-        pyautogui.press("down")
-        time.sleep(0.15)
-    pyautogui.press("return")
-    time.sleep(SLEEP)
-
-
-def _run_scan(label: str, duration_sec: int):
-    """Click Start, dismiss the signal-quality dialog (Clinical Mode
-    auto-runs it), wait for ``duration_sec``, click Start again to
-    stop, dismiss the post-scan modal.
-
-    Used by ``TestClinicalModeSettings`` to run a scan per Time Window
-    value. Calibrated panel clicks per style-guide §6.
-    """
-    log.info(f"  [{label}] Starting scan for {duration_sec}s")
-    click_panel("Start")
-    _assert_scan_started()
-    wait_with_log(duration_sec, f"[{label}] scan running")
-    click_panel("Start")  # toggle: Stop
-    log.info(f"  [{label}] Waiting {STOP_BUFFER}s for scan data to save...")
-    time.sleep(STOP_BUFFER)
-    require_focus()
-    pyautogui.press("escape")  # dismiss auto-opened Session Notes (style-guide §8)
-    time.sleep(SLEEP)
 
 
 def _scroll_modal_to_bottom():
@@ -638,42 +546,6 @@ class TestClinicalModeMouse:
         require_focus()
         pyautogui.press("escape")
         time.sleep(SLEEP)
-
-
-# ─────────────────────────────────────────────
-# Settings feature class — Time Window dropdown
-# ─────────────────────────────────────────────
-@pytest.mark.incremental
-class TestClinicalModeSettings:
-    """Clinical Mode Settings — Time Window dropdown.
-
-    For each Time Window value (3, 5, 15, 30 s): open Settings, select
-    the value, close Settings, run a 2-min scan.
-
-    Auto-scale is intentionally NOT covered here: clinical mode removes
-    the option entirely (the Settings row and the plot viewer's
-    three-dot popup entry are hidden, and BloodFlow.qml forces
-    autoScale off), so there is nothing to toggle.
-
-    Clinical Mode is forced on in ``app_config.json`` at module-import
-    time (see the module docstring); all three classes in this module
-    run with Clinical Mode already active.
-    """
-
-    @pytest.mark.parametrize(
-        "seconds", TIME_WINDOW_OPTIONS,
-        ids=[f"{s}s" for s in TIME_WINDOW_OPTIONS],
-    )
-    def test_33_time_window_scan(self, app, seconds):
-        """Pick the dropdown value, close Settings, run a 2-min scan."""
-        move_window_on_screen()
-        ensure_visible()
-        click_panel("Settings")
-        _select_time_window(seconds)
-        require_focus()
-        pyautogui.press("escape")
-        time.sleep(SLEEP)
-        _run_scan(f"TimeWindow={seconds}s", SHORT_SCAN_WAIT)
 
 
 # ─────────────────────────────────────────────

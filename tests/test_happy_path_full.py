@@ -920,7 +920,7 @@ class TestHappyPathFull:
         """Settings modal opens from the sidebar gear."""
         click_panel("Settings")
         time.sleep(SLEEP)
-        # SettingsModal is fingerprinted by its "Time window" text /
+        # SettingsModal is fingerprinted by its "Manual Plot Bounds" text /
         # "Run Calibration" button; a ComboBox may not be present, so
         # just assert the app survived opening it.
         assert is_app_alive(), "App closed when opening Settings."
