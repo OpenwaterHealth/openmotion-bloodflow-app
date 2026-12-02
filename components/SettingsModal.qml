@@ -794,59 +794,13 @@ Item {
                 // ── Realtime Plot Display ────────────────────────────────────
                 SectionCard {
                     title: "Realtime Plot Display"
-
-                    FieldRow {
-                        visible: !root.clinicalMode
-                        label: "Display mode"
-                        Text {
-                            text: "Mean / Contrast"
-                            color: !root.showBfiBvi ? root.colAccent : root.colTextSec
-                            font.pixelSize: 13
-                            font.weight: !root.showBfiBvi ? Font.DemiBold : Font.Normal
-                        }
-                        PillSwitch {
-                            checked: root.showBfiBvi
-                            onCheckedChanged: root.showBfiBvi = checked
-                        }
-                        Text {
-                            text: "BFI / BVI"
-                            color: root.showBfiBvi ? root.colAccent : root.colTextSec
-                            font.pixelSize: 13
-                            font.weight: root.showBfiBvi ? Font.DemiBold : Font.Normal
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-
-                    FieldRow {
-                        label: "Time window"
-                        StyledCombo {
-                            id: windowCombo
-                            Layout.preferredWidth: 110
-                            model: [3, 5, 15, 30]
-                            displayText: currentValue + " s"
-                            currentIndex: {
-                                var idx = model.indexOf(root.plotWindowSec)
-                                return idx >= 0 ? idx : 2
-                            }
-                            onActivated: root.plotWindowSec = model[currentIndex]
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-
-                    FieldRow {
-                        visible: !root.clinicalMode
-                        label: "Auto-scale Y-axes"
-                        PillSwitch {
-                            checked: root.autoScale
-                            onCheckedChanged: root.autoScale = checked
-                        }
-                        Text {
-                            text: root.autoScale ? "On" : "Off"
-                            color: root.autoScale ? root.colAccent : root.colTextMuted
-                            font.pixelSize: 12
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
+                    // Display mode, time window and auto-scale live only
+                    // in the plot's own controls (the window pill and the
+                    // ⋯ popup's Metrics / Scale rows), not here too. Every
+                    // row left is research-only or engineering-only, so a
+                    // plain clinical build would get an empty card.
+                    visible: !root.clinicalMode
+                             || MotionInterface.appConfig.engineeringMode === true
 
                     FieldRow {
                         // Research-only (#552). A clinical build always
@@ -984,10 +938,10 @@ Item {
                     title: "Manual Plot Bounds"
 
                     Text {
-                        // Clinical mode hides the auto-scale toggle and always
-                        // uses these bounds, so don't reference it there.
+                        // Clinical mode has no Scale choice and always uses
+                        // these bounds, so don't reference it there.
                         text: root.clinicalMode ? "Y-axis range for the plots."
-                                               : "Used when auto-scale is off."
+                                               : "Used when the plot's Scale is Fixed."
                         color: root.colTextMuted
                         font.pixelSize: 11
                         font.italic: true

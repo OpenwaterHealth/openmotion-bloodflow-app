@@ -852,7 +852,7 @@ _TextFingerprints = tuple[str, ...]
 _ButtonFingerprints = tuple[str, ...]
 MODAL_FINGERPRINTS: dict[str, tuple[_TextFingerprints, _ButtonFingerprints]] = {
     # SettingsModal (gear icon)
-    "Settings":       (("Time window",), ("Run Calibration", "Check for Updates")),
+    "Settings":       (("Manual Plot Bounds",), ("Run Calibration", "Check for Updates")),
     # ScanSettingsModal
     "ScanSettings":   (("Scan Settings", "Camera Configuration"), ()),
     # NotesModal
