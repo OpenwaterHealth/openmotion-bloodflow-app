@@ -92,6 +92,15 @@ else:
 # with ``--clinical`` still has it and relies on the runtime check in
 # _engineering_unlock_available().
 from config.app_config import SERVICE_BUILD as _SERVICE_BUILD
+from warmup import (
+    WarmUpState,
+    run_warmup_capture,
+    wait_for_attestation,
+    wait_until_idle,
+    warmup_enabled,
+    warmup_minutes,
+    write_seed_off,
+)
 if _CLINICAL_BUILD and not _SERVICE_BUILD:
     engineering_unlock = None
 else:
@@ -1196,6 +1205,11 @@ class MotionConnector(QObject):
     tecDacChanged = pyqtSignal()
     appConfigChanged = pyqtSignal()
     consoleFanChanged = pyqtSignal()
+    # Warm-up mode (1.7): state/countdown changes, and the end of a warm-up
+    # started by startWarmUp (ok, error; error "Canceled" on cancel).
+    warmUpChanged = pyqtSignal()
+    warmUpFinished = pyqtSignal(bool, str)
+    _warmup_done_signal = pyqtSignal(bool, str)
     # Sensor-module fan state cache (issue #463) — notify for the
     # left/rightSensorFanOn properties behind the Engineering switches.
     sensorFanChanged = pyqtSignal()
@@ -1476,6 +1490,12 @@ class MotionConnector(QObject):
         # connect handler below). Surfaced to QML as ``consoleFanOn`` and
         # toggled via ``setConsoleFan``.
         self._console_fan_on: bool = True
+        # Warm-up mode (warmup.py): once per app launch, so this lives as
+        # long as the connector. The 1 s tick only refreshes the countdown.
+        self._warmup = WarmUpState()
+        self._warmup_tick = QTimer(self)
+        self._warmup_tick.setInterval(1000)
+        self._warmup_tick.timeout.connect(self.warmUpChanged.emit)
         # Per-device firmware version strings (e.g. "v1.2.3"), populated on
         # connect by _log_device_stats and cleared on disconnect. Surfaced
         # to QML as console/left/rightSensorFirmwareVersion for the Settings
@@ -1801,18 +1821,30 @@ class MotionConnector(QObject):
         Each step stands alone, so one that fails cannot skip the laser
         parameters after it. If the console disconnects mid-sequence the
         rest is skipped; the disconnect has its own notice."""
-        steps = [
-            ("identity and calibration", self._interface.log_console_info),
-            ("TEC voltage", self._init_console_tec_voltage),
-            ("fan speed", self._init_console_fan),
-        ]
+        # Warm-up mode: while a warm-up is owed this launch, hold the
+        # console instead (no TEC setpoint, fan off, no laser load, seed CW
+        # current 0); the warm-up releases it. The seed-off write goes last:
+        # the TEC-trip step can write the user config, after which the
+        # firmware rewrites the stored seed current.
+        hold = self._warmup_owed()
+        steps = [("identity and calibration", self._interface.log_console_info)]
+        if hold:
+            steps.append(("warm-up fan off", self._warmup_fan_off))
+        else:
+            steps += [
+                ("TEC voltage", self._init_console_tec_voltage),
+                ("fan speed", self._init_console_fan),
+            ]
         if self._console_debug_logging:
             steps.append(("debug logging", self._init_console_debug_logging))
+        if not hold:
+            steps.append(("laser parameters", lambda: self._init_console_laser(gen)))
         steps += [
-            ("laser parameters", lambda: self._init_console_laser(gen)),
             ("TEC trip", lambda: self.apply_tec_trip_from_config(self._interface)),
             ("device stats", lambda: self._log_device_stats("console")),
         ]
+        if hold:
+            steps.append(("warm-up seed off", self._warmup_seed_off))
         for label, step in steps:
             if not self._init_is_current("console", gen):
                 logger.info("Console init stopped before %s: the console "
@@ -1834,6 +1866,194 @@ class MotionConnector(QObject):
         else:
             logger.error(
                 f"Failed to set console TEC voltage to {voltage}V ({why})")
+
+    # ── Warm-up mode (1.7, warmup.py) ──────────────────────────────────
+    def _warmup_enabled(self) -> bool:
+        return warmup_enabled(self._app_config, service_build=_SERVICE_BUILD)
+
+    def _warmup_owed(self) -> bool:
+        return self._warmup.owed(self._warmup_enabled())
+
+    def _warmup_fan_off(self) -> None:
+        # set_fan_speed returns the duty set (0 here) or -1 on OW_ERROR.
+        if self._interface.console.set_fan_speed(fan_speed=0) != -1:
+            logger.info("Warm-up: console fan held off")
+            self._console_fan_on = False
+            self.consoleFanChanged.emit()
+        else:
+            logger.error("Warm-up: failed to turn the console fan off")
+
+    def _warmup_seed_off(self) -> None:
+        console = self._interface.console
+        wait_for_attestation(console)
+        write_seed_off(console)
+        # Held even if the seed write failed: the laser load, TEC setpoint
+        # and fan are still waiting for the warm-up.
+        self._warmup.held = True
+        self.warmUpChanged.emit()
+        if not self._warmup_owed():
+            # Switched off while the bring-up was holding: release now
+            # (a new thread, since this one holds the console init lock).
+            self._warmup_release_async()
+
+    def _warmup_hold_error(self) -> str | None:
+        """Backstop for the laser-on starts (scan, check): ScanRunner runs
+        the warm-up first, so a held console here means it was skipped or
+        cancelled."""
+        if self._warmup.held:
+            return "Warm-up has not finished: the laser is still held off"
+        return None
+
+    def _warmup_hold_now(self) -> None:
+        """Hold a console that was brought up without the hold (warm-up
+        switched on after connect). The TEC setpoint already written stays."""
+        logger.info("Warm-up: holding the already-initialized console "
+                    "(fan off, seed CW current 0)")
+        self._warmup_fan_off()
+        self._warmup_seed_off()
+
+    def _warmup_release(self) -> bool:
+        """Release the hold: TEC setpoint, fan 100 %, laser load. Worker
+        thread only (device I/O). Returns the laser load result."""
+        gen = self._device_connect_gen["console"]
+        with self._device_init_run_locks["console"]:
+            if not self._init_is_current("console", gen):
+                logger.warning("Warm-up release skipped: console not connected")
+                self._warmup.held = False
+                self.warmUpChanged.emit()
+                return False
+            logger.info("Warm-up: releasing the console hold "
+                        "(TEC setpoint, fan, laser load)")
+            for label, step in (
+                ("TEC voltage", self._init_console_tec_voltage),
+                ("fan speed", self._init_console_fan),
+            ):
+                try:
+                    step()
+                except Exception as e:
+                    logger.warning("Warm-up release: %s failed: %s", label, e)
+            try:
+                ok = bool(self.set_laser_power_from_config(self._interface))
+            except Exception as e:
+                logger.error("Warm-up release: laser load raised: %s", e)
+                ok = False
+            self._warmup.held = False
+        self.warmUpChanged.emit()
+        if ok:
+            logger.info("Warm-up: laser power params applied")
+        else:
+            logger.error("Warm-up: laser power params not applied")
+            self._raise_critical("E-103", detail="laser power params not applied")
+        return ok
+
+    def _warmup_release_async(self) -> None:
+        if not self._warmup.held or self._warmup.running:
+            return
+        threading.Thread(target=self._warmup_release, name="warmup-release",
+                         daemon=True).start()
+
+    def _on_warmup_setting_changed(self) -> None:
+        """warmUpEnabled switched: off releases a held console (and stops a
+        running warm-up, whose worker then releases)."""
+        if self._warmup_enabled():
+            return
+        if self._warmup.running:
+            self._warmup.stop_evt.set()
+        else:
+            self._warmup_release_async()
+        self.warmUpChanged.emit()
+
+    @pyqtProperty(bool, notify=warmUpChanged)
+    def warmUpActive(self) -> bool:
+        """True while the warm-up capture runs."""
+        return self._warmup.running
+
+    @pyqtProperty(bool, notify=warmUpChanged)
+    def warmUpPending(self) -> bool:
+        """True while a warm-up is still owed this launch."""
+        return self._warmup_owed()
+
+    @pyqtProperty(int, notify=warmUpChanged)
+    def warmUpRemainingSec(self) -> int:
+        return self._warmup.remaining_s()
+
+    @pyqtProperty(int, notify=warmUpChanged)
+    def warmUpTotalSec(self) -> int:
+        return int(round(self._warmup.duration_s))
+
+    @pyqtSlot(int, int, result=bool)
+    def startWarmUp(self, left_camera_mask: int, right_camera_mask: int) -> bool:
+        """Run the warm-up if one is owed. Returns False when none is (the
+        caller goes straight on); True when it started or failed to start,
+        either way ending in warmUpFinished(ok, error)."""
+        if not self._warmup_owed():
+            return False
+        err = self._ensure_idle()
+        if err is None and not self._consoleConnected:
+            err = "Console not connected"
+        left = int(left_camera_mask) if self._leftSensorConnected else 0x00
+        right = int(right_camera_mask) if self._rightSensorConnected else 0x00
+        if err is None and not (left or right):
+            err = "No sensors connected"
+        if err is not None:
+            QTimer.singleShot(0, lambda: self.warmUpFinished.emit(False, err))
+            return True
+
+        minutes = warmup_minutes(self._app_config.get("warmUpMinutes"))
+        st = self._warmup
+        st.stop_evt = threading.Event()
+        st.duration_s = minutes * 60.0
+        st.t0 = time.monotonic()
+        st.running = True
+        self._warmup_tick.start()
+        self.warmUpChanged.emit()
+        logger.info("=== Warm-up started: %d min, laser trigger off, "
+                    "left=0x%02X right=0x%02X ===", minutes, left, right)
+        self._audit.log("warmup_started", {"minutes": minutes})
+
+        def _worker():
+            ok, error, rows = False, "", 0
+            try:
+                if not st.held:
+                    self._warmup_hold_now()
+                ok, error, rows = run_warmup_capture(
+                    self._scan_workflow, duration_s=st.duration_s,
+                    left_camera_mask=left, right_camera_mask=right,
+                    stop_evt=st.stop_evt,
+                )
+                wait_until_idle(self._scan_workflow)
+                logger.info("Warm-up capture ended after %.0f s: ok=%s, %d "
+                            "camera frames discarded%s",
+                            time.monotonic() - st.t0, ok, rows,
+                            f" ({error})" if error else "")
+                if ok:
+                    st.done = True
+                if ok or not self._warmup_enabled():
+                    if not self._warmup_release() and ok:
+                        ok, error = False, "Laser power params not applied"
+            except Exception as e:
+                logger.exception("Warm-up raised")
+                ok, error = False, f"Warm-up failed: {e}"
+            finally:
+                st.running = False
+            self._warmup_done_signal.emit(ok, error)
+
+        threading.Thread(target=_worker, name="warmup", daemon=True).start()
+        return True
+
+    @pyqtSlot()
+    def cancelWarmUp(self) -> None:
+        if self._warmup.running:
+            logger.info("Warm-up: cancel requested")
+            self._warmup.stop_evt.set()
+
+    def _on_warmup_done(self, ok: bool, error: str) -> None:
+        self._warmup_tick.stop()
+        self._audit.log("warmup_finished", {"ok": bool(ok), "error": error})
+        logger.info("=== Warm-up finished: ok=%s%s ===", ok,
+                    f" ({error})" if error else "")
+        self.warmUpChanged.emit()
+        self.warmUpFinished.emit(bool(ok), error or "")
 
     def _init_console_fan(self) -> None:
         if self._interface.console.set_fan_speed(fan_speed=100):
@@ -2762,6 +2982,11 @@ class MotionConnector(QObject):
         DISCONNECTED."""
         if name == "console":
             self._console_connected_at = None
+            # A power cycle clears the hold (registers, fan); the next
+            # connect holds again while the warm-up is still owed.
+            if self._warmup.held:
+                self._warmup.held = False
+                self.warmUpChanged.emit()
             # A dead console can't be driving the laser trigger, and it
             # can't deliver the SDK's trigger-OFF event either (its
             # stop_trigger raises during teardown). Close the trigger
@@ -4105,6 +4330,8 @@ class MotionConnector(QObject):
             self._refresh_update_checks()
         if old != value and key == "bviLowPassEnabled":
             self._apply_bvi_lpf_setting()
+        if old != value and key == "warmUpEnabled":
+            self._on_warmup_setting_changed()
 
     @pyqtSlot('QVariantMap')
     def saveConfigs(self, configs: dict):
@@ -4138,6 +4365,8 @@ class MotionConnector(QObject):
             self._audit.log("settings_changed", {"changes": changes})
         if any(k in changes for k in ("downloadBetaUpdates", "engineeringMode")):
             self._refresh_update_checks()
+        if "warmUpEnabled" in changes:
+            self._on_warmup_setting_changed()
         if "bviLowPassEnabled" in changes:
             self._apply_bvi_lpf_setting()
 
@@ -5445,7 +5674,7 @@ class MotionConnector(QObject):
             )
             return False
 
-        err = self._ensure_idle()
+        err = self._ensure_idle() or self._warmup_hold_error()
         if err is not None:
             logger.warning("startCapture refused: %s", err)
             self.captureLog.emit(err)
@@ -6401,6 +6630,8 @@ class MotionConnector(QObject):
                     "and try again")
         if self._cq_quick_running:
             return "Contact-quality check already in progress"
+        if self._warmup.running:
+            return "Warm-up in progress"
         if self._capture_running or self._capture_thread is not None:
             return "Scan already running"
         if self._config_running:
@@ -6452,7 +6683,7 @@ class MotionConnector(QObject):
         pass contact quality. Still AND-gated on sensor-connected state
         below, matching the pre-existing safety check.
         """
-        err = self._ensure_idle()
+        err = self._ensure_idle() or self._warmup_hold_error()
         if err is not None:
             self.contactQualityCheckFinished.emit(False, err, [])
             return
@@ -7632,6 +7863,7 @@ class MotionConnector(QObject):
         self._testScanCompleteSignal.connect(self._on_test_scan_complete)
         # Worker → Qt main thread for the CQ workflow result.
         self._cq_result_signal.connect(self._on_cq_result_ready)
+        self._warmup_done_signal.connect(self._on_warmup_done)
         # Runner thread → Qt main thread for live contact-quality transitions.
         self._cqTransitionSignal.connect(self._on_cq_transition_main)
         # Worker → Qt main thread for async past-scan loads (issue #152).
@@ -7703,6 +7935,11 @@ class MotionConnector(QObject):
             return
 
         if not self._require_engineering_mode("calibrate"):
+            return
+        if self._warmup.held or self._warmup.running:
+            self.captureLog.emit(
+                "⚠️ Cannot calibrate: warm-up mode is holding the laser off "
+                "until the first scan or check finishes its warm-up.")
             return
 
         if not self._consoleConnected:
@@ -7820,6 +8057,11 @@ class MotionConnector(QObject):
         if self._test_scan_status == "running":
             return
         if not self._require_engineering_mode("test_scan"):
+            return
+        if self._warmup.held or self._warmup.running:
+            self.captureLog.emit(
+                "⚠️ Cannot run Test scan: warm-up mode is holding the laser "
+                "off until the first scan or check finishes its warm-up.")
             return
         if self._calibration_status == "running":
             self.captureLog.emit(

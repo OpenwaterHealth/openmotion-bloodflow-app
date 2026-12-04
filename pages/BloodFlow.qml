@@ -479,6 +479,23 @@ Rectangle {
         id: logViewerWindow
     }
 
+    // Warm-up mode countdown (warmup.py). Above the CQ modal, which a
+    // pre-scan check opens before its runner reaches the warm-up.
+    WarmUpBanner {
+        anchors.top: parent.top
+        anchors.topMargin: 16
+        anchors.horizontalCenter: parent.horizontalCenter
+        z: 10001
+        onCancelRequested: {
+            if (scanRunner._stage === "warmup")
+                scanRunner.cancel()
+            else if (qualityCheckRunner._stage === "warmup")
+                qualityCheckRunner.cancel()
+            else
+                MotionInterface.cancelWarmUp()
+        }
+    }
+
     ContactQualityModal {
         id: contactQualityModal
         anchors.fill: parent

@@ -1,7 +1,10 @@
 // qml/scan/ScanRunner.qml
 //
 // Drives the shared scan pipeline:
-//   FlashSensorsTask -> SetTriggerTask -> <final task>
+//   FlashSensorsTask -> WarmUpTask -> SetTriggerTask -> <final task>
+//
+// WarmUpTask is a no-op unless warm-up mode still owes its once-per-launch
+// laser-off camera warm-up (warmup.py).
 //
 // ``mode`` selects the final task:
 //   * "capture" — CaptureDataTask  (normal user scan)
@@ -108,6 +111,26 @@ QtObject {
             if (runner._done) return
             runner.flashWatchdog.stop()
             if (!ok) { runner._finish(false, err, "", ""); return }
+            runner.warmUpTask.run()
+        }
+    }
+
+    // --- Warm-up (no-op unless one is owed) ------------------------------
+
+    property WarmUpTask warmUpTask: WarmUpTask {
+        connector: runner.connector
+        leftCameraMask: runner.leftMask
+        rightCameraMask: runner.rightMask
+
+        onStarted: {
+            runner._stage = "warmup"
+            runner.stageUpdate("Warming up…")
+        }
+        onProgress: function(pct) { runner.progressUpdate(pct) }
+        onLog: function(line) { runner.messageOut(line) }
+        onFinished: function(ok, err) {
+            if (runner._done) return
+            if (!ok) { runner._finish(false, err, "", ""); return }
             runner.setTriggerTask.run()
         }
     }
@@ -207,6 +230,9 @@ QtObject {
         case "flash":
             if (connector && connector.cancelConfigureCameraSensors)
                 try { connector.cancelConfigureCameraSensors() } catch(e) {}
+            break
+        case "warmup":
+            warmUpTask.cancel()
             break
         case "capture":
         case "check":
