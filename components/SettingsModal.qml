@@ -1871,6 +1871,76 @@ Item {
                         Item { Layout.fillWidth: true }
                     }
 
+                    // ── Warm-up mode (warmup.py) — the first scan or check
+                    // of each launch first runs the cameras with the laser
+                    // off for N minutes. Persisted (a PREFERENCE): the hold
+                    // starts when the console connects at launch, before
+                    // anyone can unlock engineering mode.
+                    Rectangle { Layout.fillWidth: true; height: 1; color: root.colBorderSoft }
+                    FieldRow {
+                        label: "Warm-up mode"
+                        PillSwitch {
+                            objectName: "warmUpSwitch"
+                            Accessible.name: "Warm-up mode"
+                            checked: MotionInterface.appConfig.warmUpEnabled === true
+                            onToggled: MotionInterface.setConfig("warmUpEnabled", checked)
+                        }
+                        Text {
+                            text: MotionInterface.appConfig.warmUpEnabled !== true ? "Off"
+                                  : MotionInterface.warmUpActive ? "Warming up"
+                                  : MotionInterface.warmUpPending ? "On, runs at the next scan or check"
+                                  : "On, done this launch"
+                            color: MotionInterface.appConfig.warmUpEnabled === true ? root.colAccent : root.colTextMuted
+                            font.pixelSize: 12
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    FieldRow {
+                        label: "Warm-up length"
+                        StyledCombo {
+                            objectName: "warmUpMinutesCombo"
+                            Layout.preferredWidth: 180
+                            enabled: MotionInterface.appConfig.warmUpEnabled === true
+                            readonly property var minuteValues: [1, 2, 3, 5, 10, 15, 20, 30, 45, 60]
+                            model: minuteValues.map(function(m) {
+                                return m + (m === 1 ? " minute" : " minutes")
+                                         + (m === 5 ? " (default)" : "")
+                            })
+                            currentIndex: {
+                                var m = MotionInterface.appConfig.warmUpMinutes
+                                var best = minuteValues.indexOf(5)
+                                if (typeof m === "number" && isFinite(m)) {
+                                    var bestD = Infinity
+                                    for (var i = 0; i < minuteValues.length; i++) {
+                                        var d = Math.abs(minuteValues[i] - m)
+                                        if (d < bestD) { bestD = d; best = i }
+                                    }
+                                }
+                                return best
+                            }
+                            onActivated: MotionInterface.setConfig(
+                                "warmUpMinutes", minuteValues[currentIndex])
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    Text {
+                        visible: MotionInterface.appConfig.warmUpEnabled === true
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 11
+                        color: root.colTextSec
+                        text: qsTr("Once per app launch, the first scan or check "
+                                   + "runs the cameras for this long with no laser "
+                                   + "pulses, the seed laser current at 0 and the "
+                                   + "console fan off, then loads the laser and TEC "
+                                   + "setpoint and starts. The TEC itself keeps "
+                                   + "regulating from console power-on: the console "
+                                   + "has no way to switch it off. Warm-up frames "
+                                   + "are not saved.")
+                    }
+
                     Rectangle { Layout.fillWidth: true; height: 1; color: root.colBorderSoft }
                     FieldRow {
                         label: "Engineering mode"
