@@ -63,6 +63,7 @@ from motion_config import (
 )
 import error_codes
 import bug_report
+import github_rate_limit
 import whats_new
 from nan_gap_tracker import NanGapTracker, gap_note_line
 from utils.resource_path import resource_path
@@ -1220,6 +1221,7 @@ class MotionConnector(QObject):
     updateProgress = pyqtSignal(str)         # human-readable progress status
     # Unified updates modal (#514): cached app offer + "Update all" batch.
     appUpdateInfoChanged = pyqtSignal()      # notify for appUpdate* properties
+    githubRateLimitChanged = pyqtSignal()    # notify for githubRateLimit* properties (#803)
     updateBusyChanged = pyqtSignal()         # notify for updateBusy / batchUpdateRunning
     batchUpdateStep = pyqtSignal(str)        # step starting: "left"/"right"/"console"/"app"
     batchUpdateFinished = pyqtSignal(bool, str)  # ok, msg (ok+app step = app is quitting)
@@ -1505,6 +1507,17 @@ class MotionConnector(QObject):
         self._app_update_url: str = ""
         self._update_in_progress: bool = False       # app download/install running
         self._batch_update_running: bool = False     # "Update all" worker running
+        # GitHub API rate-limit tracking (#803), shared by app + firmware checks.
+        self._github_rate_limit_lock = threading.Lock()
+        self._github_rate_limit_info: github_rate_limit.RateLimitInfo | None = None
+        self._github_rate_limit_recorded_at: float = 0.0
+        self._github_rate_limit_last_toast_at: float = 0.0
+        self._github_rate_limit_last_toast_reset: float | None = None
+        # Which features actually hit the limit. One IP shares one quota, so
+        # the window below is global, but the Settings rows must only label
+        # the check that was refused — an offline app check reading "Rate
+        # limited" because a firmware check was throttled is a lie.
+        self._github_rate_limit_scopes: set[str] = set()
         self.updateAvailable.connect(self._on_app_update_available)
         self.updateNotAvailable.connect(self._on_app_update_withdrawn)
         # Track console connection time for safety grace period (issue #107 follow-up)
@@ -2396,6 +2409,163 @@ class MotionConnector(QObject):
     def rightSensorFirmwareLatest(self) -> str:
         return self._firmware_latest["right"]
 
+    # ── GitHub API rate-limit state (#803) ──────────────────────────────
+    GITHUB_RATE_LIMIT_TOAST_TAG = "github-rate-limit"
+    GITHUB_SCOPE_APP = "app"
+    GITHUB_SCOPE_FIRMWARE = "firmware"
+    GITHUB_RATE_LIMIT_UNKNOWN_TTL_S = 15 * 60.0
+    GITHUB_RATE_LIMIT_TOAST_COOLDOWN_S = 10.0
+
+    def _is_github_rate_limited_locked(self, now: float) -> bool:
+        info = self._github_rate_limit_info
+        if info is None:
+            return False
+        if info.reset_at is not None:
+            return info.reset_at > now
+        return (now - self._github_rate_limit_recorded_at) < self.GITHUB_RATE_LIMIT_UNKNOWN_TTL_S
+
+    @staticmethod
+    def _same_reset_window(a: float | None, b: float | None) -> bool:
+        if a is None and b is None:
+            return True
+        if a is None or b is None:
+            return False
+        return abs(a - b) <= 5.0
+
+    def _record_github_rate_limit(
+        self,
+        info: github_rate_limit.RateLimitInfo,
+        *,
+        scope: str,
+        notify_user: bool = True,
+        force_toast: bool = False,
+    ) -> str:
+        """Store an active GitHub rate limit, notify QML, and optionally show a toast.
+
+        ``scope`` is GITHUB_SCOPE_APP or GITHUB_SCOPE_FIRMWARE: which check was
+        refused, so Settings can label that row and leave the other alone.
+        """
+        now = time.time()
+        msg = github_rate_limit.format_rate_limit_message(info.reset_at, now=now)
+        with self._github_rate_limit_lock:
+            self._github_rate_limit_info = info
+            self._github_rate_limit_recorded_at = now
+            self._github_rate_limit_scopes.add(scope)
+            should_toast = notify_user and (
+                force_toast
+                or self._github_rate_limit_last_toast_at == 0.0
+                or not self._same_reset_window(
+                    info.reset_at, self._github_rate_limit_last_toast_reset
+                )
+                or (now - self._github_rate_limit_last_toast_at)
+                >= self.GITHUB_RATE_LIMIT_TOAST_COOLDOWN_S
+            )
+            if should_toast:
+                self._github_rate_limit_last_toast_at = now
+                self._github_rate_limit_last_toast_reset = info.reset_at
+        logger.warning(
+            "GitHub API rate limit reached on the %s check: %s "
+            "(status=%s, reset_at=%s, source=%s)",
+            scope, msg, info.status_code, info.reset_at, info.source,
+        )
+        self.githubRateLimitChanged.emit()
+        if should_toast:
+            self.notify(
+                msg,
+                type_="warning",
+                duration_ms=10000,
+                dismissible=True,
+                tag=self.GITHUB_RATE_LIMIT_TOAST_TAG,
+            )
+        return msg
+
+    def _reset_github_rate_limit_locked(self) -> None:
+        self._github_rate_limit_info = None
+        self._github_rate_limit_recorded_at = 0.0
+        self._github_rate_limit_last_toast_at = 0.0
+        self._github_rate_limit_last_toast_reset = None
+        self._github_rate_limit_scopes.clear()
+
+    def _clear_github_rate_limit(
+        self, *, scope: str, started_at: float | None = None
+    ) -> None:
+        """Clear ``scope``'s rate limit once one of its requests succeeds.
+
+        The other scope keeps its label until its own next request gets
+        through; the shared window and the toast go once nothing is limited.
+        """
+        with self._github_rate_limit_lock:
+            if self._github_rate_limit_info is None:
+                return
+            if (started_at is not None
+                    and started_at < self._github_rate_limit_recorded_at):
+                return
+            self._github_rate_limit_scopes.discard(scope)
+            cleared_all = not self._github_rate_limit_scopes
+            if cleared_all:
+                self._reset_github_rate_limit_locked()
+        self.githubRateLimitChanged.emit()
+        if cleared_all:
+            self.dismissNotification(self.GITHUB_RATE_LIMIT_TOAST_TAG)
+
+    @pyqtProperty(bool, notify=githubRateLimitChanged)
+    def githubRateLimited(self) -> bool:
+        """True while a GitHub API rate limit is active, for any check."""
+        with self._github_rate_limit_lock:
+            return self._is_github_rate_limited_locked(time.time())
+
+    def _scope_rate_limited(self, scope: str) -> bool:
+        with self._github_rate_limit_lock:
+            return (
+                self._is_github_rate_limited_locked(time.time())
+                and scope in self._github_rate_limit_scopes
+            )
+
+    @pyqtProperty(bool, notify=githubRateLimitChanged)
+    def githubAppRateLimited(self) -> bool:
+        """True only when the app update check itself was rate-limited."""
+        return self._scope_rate_limited(self.GITHUB_SCOPE_APP)
+
+    @pyqtProperty(bool, notify=githubRateLimitChanged)
+    def githubFirmwareRateLimited(self) -> bool:
+        """True only when a firmware check or download was rate-limited."""
+        return self._scope_rate_limited(self.GITHUB_SCOPE_FIRMWARE)
+
+    @pyqtProperty(str, notify=githubRateLimitChanged)
+    def githubRateLimitMessage(self) -> str:
+        """Human-readable remaining wait time while rate-limited, else ''."""
+        now = time.time()
+        with self._github_rate_limit_lock:
+            if not self._is_github_rate_limited_locked(now):
+                return ""
+            return github_rate_limit.format_rate_limit_message(
+                self._github_rate_limit_info.reset_at, now=now
+            )
+
+    @pyqtSlot()
+    def refreshGitHubRateLimit(self) -> None:
+        """Re-evaluate remaining wait time against the current clock (e.g. on Settings open).
+
+        When a previously active rate limit has expired, dismisses any lingering
+        toast and re-triggers pending app/firmware update checks (Research only).
+        """
+        now = time.time()
+        with self._github_rate_limit_lock:
+            if self._github_rate_limit_info is None:
+                return
+            expired = not self._is_github_rate_limited_locked(now)
+            if expired:
+                self._reset_github_rate_limit_locked()
+        self.githubRateLimitChanged.emit()
+        if expired:
+            self.dismissNotification(self.GITHUB_RATE_LIMIT_TOAST_TAG)
+            if not self._app_config.get("clinicalMode", False):
+                if app_updater is not None:
+                    self.checkForUpdates()
+                for dev in ("console", "left", "right"):
+                    if self._firmware_versions.get(dev):
+                        self._maybe_check_firmware_update(dev)
+
     @pyqtProperty(bool, notify=consoleFanChanged)
     def consoleFanOn(self) -> bool:
         """Cached last-set console-fan state (True=on). Reflects the
@@ -2926,16 +3096,69 @@ class MotionConnector(QObject):
             daemon=True,
         ).start()
 
+    # The repos the SDK publishes firmware from. Used only when its own
+    # private ``_REPO`` map can't be read in the shape we expect — a renamed
+    # key type or value shape must not take firmware checks down silently.
+    _FIRMWARE_REPOS = {
+        FirmwareKind.CONSOLE: ("OpenwaterHealth", "openmotion-console-fw"),
+        FirmwareKind.SENSOR: ("OpenwaterHealth", "openmotion-sensor-fw"),
+    }
+
+    @classmethod
+    def _firmware_repo(cls, kind: FirmwareKind) -> tuple[str, str]:
+        """Resolve (owner, repo) for a firmware kind, preferring the SDK's map."""
+        import omotion.firmware_update as _fw_mod
+        try:
+            owner, repo = getattr(_fw_mod, "_REPO")[kind]
+            return str(owner), str(repo)
+        except Exception:
+            logger.warning(
+                "Could not read omotion.firmware_update._REPO for %s; "
+                "falling back to the built-in repo map", kind,
+                exc_info=True,
+            )
+        return cls._FIRMWARE_REPOS[kind]
+
+    @classmethod
+    def _make_firmware_releases(cls, kind: FirmwareKind):
+        owner, repo = cls._firmware_repo(kind)
+        return github_rate_limit.make_github_releases(owner, repo)
+
     def _firmware_check_worker(self, kind: FirmwareKind, generation: int | None = None) -> None:
+        gh = None
+        started_at = time.time()
         try:
             beta = self._beta_enabled()
-            info = check_latest(kind, include_prerelease=beta)
-        except Exception:                           # defensive; check_latest is fail-soft
+            gh = self._make_firmware_releases(kind)
+            info = check_latest(kind, include_prerelease=beta, releases=gh)
+        except github_rate_limit.GitHubRateLimitError as e:
+            self._record_github_rate_limit(
+                e.info, scope=self.GITHUB_SCOPE_FIRMWARE, notify_user=True)
+            return
+        except Exception as e:                      # defensive; check_latest is fail-soft
+            rl = github_rate_limit.extract_rate_limit(e)
+            if rl is not None:
+                rl = github_rate_limit.resolve_rate_limit_reset(rl)
+                self._record_github_rate_limit(
+                    rl, scope=self.GITHUB_SCOPE_FIRMWARE, notify_user=True)
+                return
+            # Never silent: a broken SDK contract here looks exactly like
+            # "GitHub was unreachable" in the UI, so the log has to say which.
+            # WARNING, not ERROR — an offline machine hits this on every
+            # connect, and ERROR tracebacks are the first thing we grep for.
+            logger.warning("Firmware check failed for %s: %s", kind, e,
+                           exc_info=True)
             info = None
         finally:
             self._firmware_checking_kinds.discard(kind)
+        if gh is not None and gh.rate_limit is not None:
+            self._record_github_rate_limit(
+                gh.rate_limit, scope=self.GITHUB_SCOPE_FIRMWARE, notify_user=True)
+            return
         if info is None:
             return                                  # leave kind unchecked so it retries
+        self._clear_github_rate_limit(
+            scope=self.GITHUB_SCOPE_FIRMWARE, started_at=started_at)
         # A beta toggle (or other refresh) bumps the generation; a worker that
         # started under an older generation captured a now-stale beta flag, so
         # discard its result rather than clobber the fresh one.
@@ -3033,18 +3256,29 @@ class MotionConnector(QObject):
         from omotion.firmware_update import FirmwareUpdater, download_firmware
 
         ok, msg = False, ""
+        gh_dl = None
         try:
             kind = self._kind_for_device(device_key)
             self.firmwareUpdateProgress.emit(
                 device_key, "check", -1, "Checking latest release…")
             beta = self._beta_enabled()
-            info = check_latest(kind, include_prerelease=beta)
+            started_at = time.time()
+            gh_check = self._make_firmware_releases(kind)
+            info = check_latest(kind, include_prerelease=beta, releases=gh_check)
+            if gh_check.rate_limit is not None:
+                raise github_rate_limit.GitHubRateLimitError(gh_check.rate_limit)
             if info is None:
                 raise RuntimeError("Could not reach GitHub to fetch firmware.")
             self.firmwareUpdateProgress.emit(
                 device_key, "download", -1, f"Downloading {info.tag}…")
             dest = Path(tempfile.gettempdir()) / "om-firmware"
-            bin_path = download_firmware(info, dest)
+            gh_dl = self._make_firmware_releases(kind)
+            # download_firmware raises FirmwareUpdateError when the primary
+            # asset doesn't arrive, so reaching here means we have the image
+            # and the rate limit really is over.
+            bin_path = download_firmware(info, dest, releases=gh_dl)
+            self._clear_github_rate_limit(
+                scope=self.GITHUB_SCOPE_FIRMWARE, started_at=started_at)
 
             handle = getattr(self._interface, device_key, None)
             if handle is None:
@@ -3102,8 +3336,24 @@ class MotionConnector(QObject):
             else:
                 msg = "Firmware updated. The device restarted with the new version."
         except Exception as e:                       # noqa: BLE001 - reported to UI
-            logger.exception("Firmware update failed for %s", device_key)
-            ok, msg = False, str(e)
+            rl = github_rate_limit.extract_rate_limit(e)
+            already_resolved = isinstance(e, github_rate_limit.GitHubRateLimitError)
+            if rl is None and gh_dl is not None and gh_dl.rate_limit is not None:
+                rl = gh_dl.rate_limit
+                already_resolved = True
+            if rl is not None:
+                if not already_resolved:
+                    rl = github_rate_limit.resolve_rate_limit_reset(rl)
+                msg = self._record_github_rate_limit(
+                    rl, scope=self.GITHUB_SCOPE_FIRMWARE,
+                    notify_user=True, force_toast=True,
+                )
+                logger.warning("Firmware update rate-limited for %s: %s",
+                               device_key, msg)
+                ok = False
+            else:
+                logger.exception("Firmware update failed for %s", device_key)
+                ok, msg = False, str(e)
         finally:
             self._firmware_update_in_progress = None
             # Force re-detection so the banner/card clear once the new version

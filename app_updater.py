@@ -29,10 +29,12 @@ import logging
 import os
 import re
 import sys
+import time
 from typing import NamedTuple, Optional
 
 from PyQt6.QtCore import QCoreApplication, QMetaObject, Qt
 
+import github_rate_limit
 from utils import app_paths
 from utils.frozen import executable_path
 
@@ -413,7 +415,6 @@ def check_for_updates(connector) -> None:
     """Query GitHub for a newer release and emit the connector's update
     signals. Runs on the connector's background thread; the connector has
     already refused the call for a clinical config."""
-    import urllib.request
     from version import get_version
 
     cfg = connector._app_config
@@ -431,11 +432,17 @@ def check_for_updates(connector) -> None:
     else:
         base = f"https://api.github.com/repos/{repo}/releases"
         api_url = base if beta else base + "/latest"
+    started_at = time.time()
     try:
-        req = urllib.request.Request(
-            api_url, headers={"Accept": "application/vnd.github+json"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with github_rate_limit.urlopen_github(api_url, timeout=10) as resp:
+            resp_headers = getattr(resp, "headers", None)
             data = json.loads(resp.read().decode())
+
+        if (github_rate_limit.is_github_api_url(api_url)
+                and not github_rate_limit.response_quota_exhausted(resp_headers)):
+            clear = getattr(connector, "_clear_github_rate_limit", None)
+            if callable(clear):
+                clear(scope="app", started_at=started_at)
 
         # Select by RESPONSE SHAPE, not the beta flag: the beta channel hits
         # the /releases LIST endpoint (newest-first) -> pick newest non-draft;
@@ -475,6 +482,16 @@ def check_for_updates(connector) -> None:
                 "Update available: %s (current: %s)", remote_tag, local_base)
             connector.updateAvailable.emit(remote_tag, download_url)
 
+    except github_rate_limit.GitHubRateLimitError as e:
+        msg = str(e)
+        logger.warning(
+            "Update check rate-limited (status=%s, reset_at=%s): %s",
+            e.info.status_code, e.info.reset_at, msg,
+        )
+        record = getattr(connector, "_record_github_rate_limit", None)
+        if callable(record):
+            record(e.info, scope="app", notify_user=True)
+        connector.updateCheckFailed.emit(msg)
     except Exception as e:
         logger.warning("Update check failed: %s", e)
         connector.updateCheckFailed.emit(str(e))
@@ -592,6 +609,19 @@ def apply_update(connector, download_url: str) -> bool:
         )
         return True
     except Exception as e:
+        rl = github_rate_limit.extract_rate_limit(e)
+        if rl is not None:
+            rl = github_rate_limit.resolve_rate_limit_reset(rl, api_url=download_url)
+            msg = github_rate_limit.format_rate_limit_message(rl.reset_at)
+            logger.warning(
+                "applyUpdate rate-limited (status=%s, reset_at=%s): %s",
+                rl.status_code, rl.reset_at, msg,
+            )
+            record = getattr(connector, "_record_github_rate_limit", None)
+            if callable(record):
+                record(rl, scope="app", notify_user=True, force_toast=True)
+            connector.updateCheckFailed.emit(msg)
+            return False
         logger.error("applyUpdate failed: %s", e)
         connector.updateCheckFailed.emit(str(e))
         return False
