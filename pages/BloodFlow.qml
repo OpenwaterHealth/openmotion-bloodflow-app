@@ -688,6 +688,11 @@ Rectangle {
             contactQualityModal.preScanMode = bloodFlow.clinicalStartPending
             contactQualityModal.reset(bloodFlow.clinicalStartPending)
         }
+        function onHeadsetOrientationChecked(state, message) {
+            // #809: an upside-down headset swaps left and right. Shown as a
+            // banner in the check's dialog; it does not fail the check.
+            contactQualityModal.orientationWarning = message
+        }
         function onContactQualityCheckFinished(ok, error, warnings) {
             if (bloodFlow.clinicalStartPending) {
                 // Clinical-mode preflight: always land in live-style footer so
