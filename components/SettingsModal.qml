@@ -74,6 +74,14 @@ Item {
     property string appDownloadUrl:        ""
     property bool   appUpdating:           false
     property string appUpdateProgressText: "Update"
+    readonly property bool   githubRateLimited:   Boolean(MotionInterface.githubRateLimited)
+    readonly property string githubRateLimitText: MotionInterface.githubRateLimitMessage || ""
+    // Scoped, so a throttled firmware check can't relabel an app check that
+    // failed for its own reason (and the other way round) — #803 review.
+    readonly property bool   githubAppRateLimited:
+        Boolean(MotionInterface.githubAppRateLimited)
+    readonly property bool   githubFirmwareRateLimited:
+        Boolean(MotionInterface.githubFirmwareRateLimited)
 
     // ── Theme tokens (aliased from AppTheme) ──────────────────────────────
     readonly property color colBgPanel:    AppTheme.sheetBg
@@ -166,6 +174,8 @@ Item {
     function open() {
         _loadFromConfig()
         dataPathField.text = MotionInterface.directory
+        if (MotionInterface.refreshGitHubRateLimit)
+            MotionInterface.refreshGitHubRateLimit()
         root.visible = true
     }
     function close() {
@@ -1967,8 +1977,9 @@ Item {
                         }
                         Text {
                             visible: !root.clinicalMode && root.appUpdateStatus === "failed"
-                            text: "Check failed"
-                            color: AppTheme.accentRed
+                            text: root.githubAppRateLimited ? "Rate limited" : "Check failed"
+                            color: root.githubAppRateLimited ? AppTheme.accentYellow
+                                                             : AppTheme.accentRed
                             font.pixelSize: 12
                         }
                         UpdateChip {
@@ -2049,9 +2060,20 @@ Item {
                         Text {
                             // Clinical never runs the firmware check, so it must
                             // not claim "Up to date" — show the version only (#386).
+                            // Only claim "Up to date" once a remote check actually
+                            // resolved a latest version (#803).
                             visible: !root.clinicalMode && connected && !updateAvailable
+                                     && latest.length > 0
                             text: "Up to date"
                             color: AppTheme.statusGreen
+                            font.pixelSize: 12
+                        }
+                        Text {
+                            visible: !root.clinicalMode && connected && !updateAvailable
+                                     && root.githubFirmwareRateLimited
+                                     && latest.length === 0
+                            text: "Rate limited"
+                            color: AppTheme.accentYellow
                             font.pixelSize: 12
                         }
                         UpdateChip {
@@ -2080,6 +2102,32 @@ Item {
                         current: MotionInterface.rightSensorFirmwareVersion
                         updateAvailable: MotionInterface.rightSensorFirmwareUpdateAvailable
                         latest: MotionInterface.rightSensorFirmwareLatest
+                    }
+
+                    // GitHub API rate-limit notice (#803): shown whenever an
+                    // app or firmware check/download was rate-limited, displaying
+                    // the remaining wait time computed from X-RateLimit-Reset.
+                    Text {
+                        id: githubRateLimitNotice
+                        objectName: "githubRateLimitNotice"
+                        visible: !root.clinicalMode
+                                 && root.githubRateLimited
+                                 && root.githubRateLimitText.length > 0
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 12
+                        color: AppTheme.accentYellow
+                        text: "⚠ " + root.githubRateLimitText
+                    }
+
+                    Timer {
+                        interval: 30000
+                        running: root.visible && !root.clinicalMode && root.githubRateLimited
+                        repeat: true
+                        onTriggered: {
+                            if (MotionInterface.refreshGitHubRateLimit)
+                                MotionInterface.refreshGitHubRateLimit()
+                        }
                     }
 
                     // Hardware identity (#529): the programmed serial number
