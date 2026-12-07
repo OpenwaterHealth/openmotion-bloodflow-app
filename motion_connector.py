@@ -43,6 +43,7 @@ from omotion.config import (
 )
 from omotion.ScanWorkflow import ConfigureRequest, ScanRequest
 import dataclasses as _dataclasses
+import inspect as _inspect
 from omotion.contact_quality import CQSettings, CQThresholds, ContactQualityTransitionSink
 from motion_config import (
     FW_DEFAULT_CAMERA_SETTINGS,
@@ -232,6 +233,15 @@ try:
     }
 except TypeError:
     _SCAN_REQUEST_HAS_IMU_MOTION = False
+
+
+def _accepts_kwarg(fn, name: str) -> bool:
+    """True when ``fn`` takes the keyword ``name`` (or ``**kwargs``)."""
+    try:
+        params = _inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name or p.kind is p.VAR_KEYWORD for p in params)
 
 # Define system states
 DISCONNECTED = 0
@@ -4788,7 +4798,7 @@ class MotionConnector(QObject):
                 return False
             materialize_corrected_csv(
                 str(db_path), int(session_id), output_path,
-                include_quality=True,
+                **self._export_csv_kwargs(materialize_corrected_csv),
             )
             self._write_export_notes(output_path, session)
             logger.info(
@@ -4800,6 +4810,23 @@ class MotionConnector(QObject):
             logger.exception("exportScanCsv failed for sid %s", session_id)
             self.errorOccurred.emit(f"Export failed:\n{exc}")
             return False
+
+    def _export_csv_kwargs(self, materialize) -> dict:
+        """Keyword arguments for every exported scan CSV (History export,
+        batch export, auto-export), so the three stay identical.
+
+        The per-frame IMU motion averages (#783, ``imu_*_left/right``
+        columns, #807) go in on the same gate as the movement shading
+        and the raw/IMU CSVs: a research build, or a clinical build with
+        the engineering unlock (#43). Only passed when the installed SDK's
+        ``materialize_corrected_csv`` takes ``include_imu`` (sdk#368), so
+        an older SDK still exports, without them."""
+        kwargs = {"include_quality": True}
+        imu_allowed = (not self._app_config.get("clinicalMode", False)
+                       or self._app_config.get("engineeringMode", False))
+        if imu_allowed and _accepts_kwarg(materialize, "include_imu"):
+            kwargs["include_imu"] = True
+        return kwargs
 
     @pyqtSlot('QVariantList', str)
     def exportScansToFolder(self, session_ids, folder) -> None:
@@ -4844,6 +4871,7 @@ class MotionConnector(QObject):
             if not db_path:
                 self.errorOccurred.emit("No scan database available.")
                 return result
+            export_kwargs = self._export_csv_kwargs(materialize_corrected_csv)
             with ScanDatabase(db_path) as db:
                 for sid in session_ids:
                     try:
@@ -4857,7 +4885,7 @@ class MotionConnector(QObject):
                             folder, f"{label}_export.csv")
                         materialize_corrected_csv(
                             str(db_path), sid, out_path,
-                            include_quality=True,
+                            **export_kwargs,
                         )
                         self._write_export_notes(out_path, session)
                         result["exported"] += 1
@@ -4930,7 +4958,7 @@ class MotionConnector(QObject):
             os.makedirs(os.path.dirname(out_path), exist_ok=True)
             materialize_corrected_csv(
                 str(db_path), int(session["id"]), tmp_path,
-                include_quality=True,
+                **self._export_csv_kwargs(materialize_corrected_csv),
             )
             os.replace(tmp_path, out_path)
             # Runs after _persist_scan_notes, so the notes (incl. the
