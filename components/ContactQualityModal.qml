@@ -62,7 +62,8 @@ Item {
     // outcome; the title Text below binds to this.
     readonly property string label: {
         if (state_ === "checking") return "Checking contact quality…"
-        if (state_ === "ok")       return "Good signal quality"
+        if (state_ === "ok")       return orientationWarning !== "" ? "Check headset orientation"
+                                                                    : "Good signal quality"
         if (state_ === "error")    return "Contact check failed"
         return "Contact Quality Notification"
     }
@@ -72,6 +73,10 @@ Item {
     property int leftMask: 0xFF
     property int rightMask: 0xFF
     property string errorText: ""
+    // #809: set from MotionInterface.headsetOrientationChecked when the IMU
+    // gravity check finds the headset upside down (left/right swapped).
+    // A warning only: it never fails the check or holds Continue.
+    property string orientationWarning: ""
 
     // Each entry: { camera, typeKey, typeText, value }
     property var entries: []
@@ -119,6 +124,7 @@ Item {
         clearHoldoffTimer.stop()
         entries = []
         errorText = ""
+        orientationWarning = ""
         state_ = "checking"
         if (!visible) open()
     }
@@ -316,11 +322,12 @@ Item {
     Rectangle {
         id: panel
         width: 520
-        height: 480
+        height: 480 + (orientationBanner.visible ? orientationBanner.height + 16 : 0)
         radius: 10
         color: AppTheme.sheetBg
         border.width: 2
-        border.color: root.state_ === "ok" ? AppTheme.accentGreen
+        border.color: root.state_ === "ok" ? (root.orientationWarning !== "" ? AppTheme.accentOrange
+                                                                             : AppTheme.accentGreen)
                     : (root.state_ === "warnings"
                        ? ((root.liveScan && root.liveScanDismissable) ? AppTheme.accentGreen : AppTheme.accentOrange)
                        : (root.state_ === "error" ? AppTheme.accentRed : AppTheme.borderSubtle))
@@ -382,6 +389,32 @@ Item {
                          ? (root.showNoDataHint ? "Hover over orange or red cameras for details."
                                                 : "Hover over orange cameras for details.")
                          : "All contact quality issues are currently inactive. You may dismiss.")
+            }
+
+            // Headset orientation warning (#809)
+            Rectangle {
+                id: orientationBanner
+                objectName: "cqOrientationBanner"
+                visible: root.orientationWarning !== ""
+                         && (root.state_ === "ok" || root.state_ === "warnings")
+                Layout.fillWidth: true
+                height: orientationText.implicitHeight + 16
+                radius: 6
+                color: "transparent"
+                border.color: AppTheme.accentOrange
+                border.width: 1
+                Text {
+                    id: orientationText
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    wrapMode: Text.WordWrap
+                    color: AppTheme.accentOrange
+                    font.pixelSize: 14
+                    font.bold: true
+                    text: root.orientationWarning
+                }
             }
 
             // Error message

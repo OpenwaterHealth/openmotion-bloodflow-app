@@ -62,6 +62,7 @@ from motion_config import (
     safety_pulse_width_ul_writes,
 )
 import error_codes
+import headset_orientation
 import bug_report
 import whats_new
 from nan_gap_tracker import NanGapTracker, gap_note_line
@@ -1179,6 +1180,11 @@ class MotionConnector(QObject):
     # ``False`` edge to clear an entry from the live modal.
     contactQualityIssueStateChanged = pyqtSignal(str, str, str, float, bool)
     contactQualityScanInProgress = pyqtSignal(bool)
+    # Pre-scan headset orientation from the IMU gravity vector (#809):
+    # (state, message). state is "upright" | "inverted" | "unknown"; message
+    # is the operator-facing warning, empty unless inverted. Emitted on the
+    # GUI thread just before contactQualityCheckFinished.
+    headsetOrientationChecked = pyqtSignal(str, str)
     # Runner thread → main thread marshal for live CQ transitions from the
     # SDK's contact-quality stage. Same pattern as _cq_result_signal; QML
     # must never be touched from the pipeline worker thread.
@@ -1590,6 +1596,9 @@ class MotionConnector(QObject):
         self._calibration_t0 = None
         self._test_scan_t0 = None
         self._cq_t0 = None
+        # Headset orientation read by the CQ worker (#809), consumed by
+        # _on_cq_result_ready.
+        self._cq_orientation = None
 
         os.makedirs(resolved_dir, exist_ok=True)
         self._directory = resolved_dir
@@ -6492,7 +6501,17 @@ class MotionConnector(QObject):
             duration_s, left_mask, right_mask,
         )
 
+        self._cq_orientation = None
+        orientation_sides = [
+            side for side, mask in (("left", left_mask), ("right", right_mask))
+            if mask
+        ]
+
         def _worker():
+            # Headset orientation (#809) first, while no scan is streaming.
+            # Never allowed to fail the check: any problem reads "unknown".
+            self._cq_orientation = self._read_headset_orientation(
+                orientation_sides)
             try:
                 result = self._interface.contact_quality_workflow.check(
                     duration_sec=duration_s,
@@ -6509,6 +6528,47 @@ class MotionConnector(QObject):
 
         t = threading.Thread(target=_worker, daemon=True, name="CQWorkflow-check")
         t.start()
+
+    def _read_headset_orientation(self, sides):
+        """Worker thread: read each listed sensor's accelerometer and judge
+        the headset orientation (#809). Returns an OrientationResult, or None
+        when nothing could be judged at all."""
+        try:
+            accel = {}
+            for side in sides:
+                sensor = getattr(self._interface, side, None)
+                accel[side] = (
+                    headset_orientation.read_mean_accel_g(sensor)
+                    if sensor is not None else None
+                )
+            if not accel:
+                return None
+            return headset_orientation.assess_orientation(accel)
+        except Exception:
+            logger.warning("Headset orientation check failed", exc_info=True)
+            return None
+
+    def _report_headset_orientation(self, result):
+        """GUI thread: log, audit and signal the pre-scan orientation (#809).
+        Only an inverted headset warns; it never fails the check."""
+        if result is None:
+            self.headsetOrientationChecked.emit(headset_orientation.UNKNOWN, "")
+            return
+        summary = result.summary()
+        if result.inverted:
+            logger.warning("Headset orientation: %s", summary)
+            try:
+                self._audit.log("headset_orientation_inverted", {
+                    "summary": summary,
+                })
+            except Exception:
+                logger.debug("audit of headset orientation failed",
+                             exc_info=True)
+            self.headsetOrientationChecked.emit(
+                result.state, headset_orientation.WARNING_TEXT)
+        else:
+            logger.info("Headset orientation: %s", summary)
+            self.headsetOrientationChecked.emit(result.state, "")
 
     # Private signal used to marshal ContactQualityResult from the CQ worker
     # thread back to the main Qt thread (emitted by the _worker closure in
@@ -6531,6 +6591,8 @@ class MotionConnector(QObject):
 
         self._cq_quick_running = False
         self.contactQualityScanInProgress.emit(False)
+        self._report_headset_orientation(self._cq_orientation)
+        self._cq_orientation = None
 
         elapsed_s = (
             time.monotonic() - self._cq_t0 if self._cq_t0 is not None else 0.0
