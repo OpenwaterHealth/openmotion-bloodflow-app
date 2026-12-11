@@ -1,5 +1,5 @@
 """Offline app-update check (#811): the Settings row says "Unable to check
-(No network)" in a neutral color, never a red "Check failed"."""
+for updates (No network)" in a neutral color, never a red "Check failed"."""
 import socket
 import urllib.error
 import urllib.request
@@ -63,5 +63,5 @@ def test_settings_row_matches_message_and_is_not_red():
     assert '"Check failed"' not in qml
     row = qml[qml.index('root.appUpdateStatus === "failed"'):]
     row = row[:row.index("}")]
-    assert "Unable to check (No network)" in row
+    assert "Unable to check for updates (No network)" in row
     assert "accentRed" not in row and "colTextSec" in row

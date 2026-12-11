@@ -400,8 +400,9 @@ def version_newer(remote: str, local: str) -> bool:
 
 # The message ``check_for_updates`` emits through ``updateCheckFailed`` when
 # the release query never reached the server (offline, DNS failure, refused
-# connection, timeout). Settings matches on it to say "Unable to check (No
-# network)" in a neutral color instead of a red "Check failed" (#811).
+# connection, timeout). Settings matches on it to say "Unable to check for
+# updates (No network)" in a neutral color instead of a red "Check failed"
+# (#811).
 NO_NETWORK_MESSAGE = "No network connection"
 
 

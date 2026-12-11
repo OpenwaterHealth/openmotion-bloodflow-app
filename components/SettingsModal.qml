@@ -1804,7 +1804,7 @@ Item {
                         // query never reached the network.
                         Text {
                             visible: !root.clinicalMode && root.appUpdateStatus === "failed"
-                            text: root.appUpdateOffline ? "Unable to check (No network)" : "Unable to check"
+                            text: root.appUpdateOffline ? "Unable to check for updates (No network)" : "Unable to check for updates"
                             color: root.colTextSec
                             font.pixelSize: 12
                         }
@@ -1838,7 +1838,7 @@ Item {
                         }
                         // Shared by both the background check and applyUpdate —
                         // an in-progress update failing should fall back to a
-                        // retryable "Update" chip, not a dead-end "Unable to check".
+                        // retryable "Update" chip, not a dead-end "Unable to check for updates".
                         function onUpdateCheckFailed(msg) {
                             if (root.appUpdating) {
                                 root.appUpdating = false
