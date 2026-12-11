@@ -50,7 +50,7 @@ Your issue stays open through this: it is verified in a development build or rel
 
 ## Patch Releases
 
-Sometimes a fix has to ship before the version on `next` is ready, for example an issue a manufacturing partner finds in the current production release. That fix ships as a **patch release**, `X.Y.Z+1`, built from the last production release plus the fix and nothing else. Work in progress on `next` never rides along.
+Sometimes a fix has to ship before the version on `next` is ready, for example an urgent bug found in the current production release. That fix ships as a **patch release**, `X.Y.Z+1`, built from the last production release plus the fix and nothing else. Work in progress on `next` never rides along.
 
 ```
 X.Y.Z tag (on main)
