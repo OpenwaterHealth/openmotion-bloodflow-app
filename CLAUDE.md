@@ -452,6 +452,7 @@ Consequences to remember:
 ## Branching and releases
 
 - Default branch: `main`; daily work on `next`. PR feature → `next`, `next` → `main` for release.
+- **Unexpected patch releases** (`X.Y.Z+1`, first used for 1.5.5): cut `release/X.Y.Z+1` from the last production tag, PR the fix into it, tag rc's there, merge it into `main` and tag, then merge `main` back into `next`. No cherry-picks forward. Full steps: CONTRIBUTING.md "Patch Releases".
 - Releases triggered by semver tags (e.g. `1.1.2`, `1.1.2-dev.0`, `1.1.2-rc.1`) — see [../CLAUDE.md](../CLAUDE.md) for tag format.
 - **SDK pin (#545):** rc and production tags (and main/dispatch builds) install
   exactly `openmotion-sdk==<sdk-version.txt>`; dev tags and pushes to `next`
