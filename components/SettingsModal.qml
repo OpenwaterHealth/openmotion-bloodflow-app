@@ -1965,10 +1965,13 @@ Item {
                             color: AppTheme.statusGreen
                             font.pixelSize: 12
                         }
+                        // One neutral message for every failed check, offline
+                        // or otherwise: a red error read as a fault on the
+                        // factory floor, where the PC is often offline.
                         Text {
                             visible: !root.clinicalMode && root.appUpdateStatus === "failed"
-                            text: "Check failed"
-                            color: AppTheme.accentRed
+                            text: "Unable to connect"
+                            color: root.colTextSec
                             font.pixelSize: 12
                         }
                         UpdateChip {
@@ -2005,7 +2008,7 @@ Item {
                         }
                         // Shared by both the background check and applyUpdate —
                         // an in-progress update failing should fall back to a
-                        // retryable "Update" chip, not a dead-end "Check failed".
+                        // retryable "Update" chip, not a dead-end "Unable to connect".
                         function onUpdateCheckFailed(msg) {
                             if (root.appUpdating) {
                                 root.appUpdating = false
