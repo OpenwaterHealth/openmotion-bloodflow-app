@@ -70,6 +70,7 @@ Item {
     // that first check resolves; onUpdateCheckFailed is reused by both the
     // check and applyUpdate, so appUpdating disambiguates which failed.
     property string appUpdateStatus:       "idle"   // idle | uptodate | available | failed
+    property bool   appUpdateOffline:      false    // last failed check never reached the network (#811)
     property string appLatestVersion:      ""
     property string appDownloadUrl:        ""
     property bool   appUpdating:           false
@@ -1965,10 +1966,13 @@ Item {
                             color: AppTheme.statusGreen
                             font.pixelSize: 12
                         }
+                        // Neutral, not red (#811): an offline machine is not a
+                        // fault. app_updater emits NO_NETWORK_MESSAGE when the
+                        // query never reached the network.
                         Text {
                             visible: !root.clinicalMode && root.appUpdateStatus === "failed"
-                            text: "Check failed"
-                            color: AppTheme.accentRed
+                            text: root.appUpdateOffline ? "Unable to check for updates (No network)" : "Unable to check for updates"
+                            color: root.colTextSec
                             font.pixelSize: 12
                         }
                         UpdateChip {
@@ -1993,11 +1997,13 @@ Item {
                         target: MotionInterface
                         enabled: !root.clinicalMode
                         function onUpdateAvailable(version, url) {
+                            root.appUpdateOffline = false
                             root.appUpdateStatus = "available"
                             root.appLatestVersion = version
                             root.appDownloadUrl = url
                         }
                         function onUpdateNotAvailable() {
+                            root.appUpdateOffline = false
                             root.appUpdateStatus = "uptodate"
                         }
                         function onUpdateProgress(message) {
@@ -2005,12 +2011,13 @@ Item {
                         }
                         // Shared by both the background check and applyUpdate —
                         // an in-progress update failing should fall back to a
-                        // retryable "Update" chip, not a dead-end "Check failed".
+                        // retryable "Update" chip, not a dead-end "Unable to check for updates".
                         function onUpdateCheckFailed(msg) {
                             if (root.appUpdating) {
                                 root.appUpdating = false
                                 root.appUpdateProgressText = "Update"
                             } else {
+                                root.appUpdateOffline = (msg === "No network connection")
                                 root.appUpdateStatus = "failed"
                             }
                         }
