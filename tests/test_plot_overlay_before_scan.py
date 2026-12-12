@@ -445,3 +445,107 @@ def test_controls_hidden_when_no_camera_is_selected(h):
     _pump()
     assert h.item("bottomRightOverlay").isVisible()
     assert h.warnings() == []
+
+
+# ── The Max window ──────────────────────────────────────────────────────
+
+
+class _EdgeSource(_StubLiveSource):
+    """A stub source whose live edge the test moves (a scan running)."""
+
+    edgeChanged = pyqtSignal()
+
+    def __init__(self, edge, live=True, parent=None):
+        super().__init__(parent)
+        self._edge = float(edge)
+        self._is_live = live
+
+    @pyqtProperty(bool, notify=edgeChanged)
+    def live(self):
+        return self._is_live
+
+    @pyqtProperty(float, notify=edgeChanged)
+    def liveEdge(self):
+        return self._edge
+
+    def advance(self, h, edge):
+        """New samples up to `edge`; let the paint tick pick them up."""
+        self._edge = float(edge)
+        self.edgeChanged.emit()
+        h.root.setProperty("_dirty", True)
+        _pump(120)
+
+
+def _pick_window(h, label):
+    h.click(h.item("windowSecondsPill"))
+    h.click(_menu_item(h, label))
+
+
+def test_max_shows_the_whole_live_scan_and_grows_with_it(h):
+    src = _EdgeSource(42.0)
+    h.bind(src)
+    _pick_window(h, "Max")
+    assert h.root.property("windowMax") is True
+    assert h.root.property("followLive") is True
+    assert h.root.property("windowSeconds") == 42.0
+    assert h.item("windowSecondsText").property("text") == "Max"
+    cells = _plot_cells(h)
+    assert cells and all(c.property("windowSeconds") == 42.0 for c in cells)
+
+    src.advance(h, 90.0)
+    assert h.root.property("windowSeconds") == 90.0
+    # Past the 10 min cap that wheel-zoom and the menu lengths keep.
+    src.advance(h, 1500.0)
+    assert h.root.property("windowSeconds") == 1500.0
+    assert h.item("windowSecondsText").property("text") == "Max"
+    assert h.warnings() == []
+
+
+def test_max_on_a_past_scan_shows_all_of_it(h):
+    h.root.setProperty("followLive", False)
+    h.root.setProperty("windowStartT", 5.0)
+    h.bind(_EdgeSource(300.0, live=False))
+    _pick_window(h, "Max")
+    assert h.root.property("followLive") is True
+    assert h.root.property("windowSeconds") == 300.0
+    assert h.warnings() == []
+
+
+def test_max_picked_before_a_scan_applies_to_it(h):
+    _pick_window(h, "Max")
+    assert h.root.property("windowMax") is True
+    assert h.item("windowSecondsText").property("text") == "Max"
+    src = _EdgeSource(30.0)
+    h.bind(src)
+    assert h.root.property("windowSeconds") == 30.0
+    src.advance(h, 31.0)
+    assert h.root.property("windowSeconds") == 31.0
+    assert h.warnings() == []
+
+
+def test_a_window_pick_leaves_max(h):
+    src = _EdgeSource(120.0)
+    h.bind(src)
+    _pick_window(h, "Max")
+    _pick_window(h, "15 s")
+    assert h.root.property("windowMax") is False
+    assert h.root.property("windowSeconds") == 15
+    src.advance(h, 200.0)
+    assert h.root.property("windowSeconds") == 15
+    assert h.item("windowSecondsText").property("text") == "15 s"
+    assert h.warnings() == []
+
+
+def test_a_pan_or_zoom_leaves_max(h):
+    src = _EdgeSource(120.0)
+    h.bind(src)
+    _pick_window(h, "Max")
+    h.root.setWindow(10.0, 60.0, "test")
+    _pump()
+    assert h.root.property("windowMax") is False
+    assert h.root.property("followLive") is False
+    assert h.root.property("windowSeconds") == 60.0
+    assert h.item("windowSecondsText").property("text") == "1 min"
+    src.advance(h, 200.0)
+    assert h.root.property("windowSeconds") == 60.0
+    assert h.warnings() == []
