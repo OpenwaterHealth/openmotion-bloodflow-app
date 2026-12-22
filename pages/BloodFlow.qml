@@ -479,6 +479,23 @@ Rectangle {
         id: logViewerWindow
     }
 
+    // Warm-up mode countdown (warmup.py). Above the CQ modal, which a
+    // pre-scan check opens before its runner reaches the warm-up.
+    WarmUpBanner {
+        anchors.top: parent.top
+        anchors.topMargin: 16
+        anchors.horizontalCenter: parent.horizontalCenter
+        z: 10001
+        onCancelRequested: {
+            if (scanRunner._stage === "warmup")
+                scanRunner.cancel()
+            else if (qualityCheckRunner._stage === "warmup")
+                qualityCheckRunner.cancel()
+            else
+                MotionInterface.cancelWarmUp()
+        }
+    }
+
     ContactQualityModal {
         id: contactQualityModal
         anchors.fill: parent
@@ -687,6 +704,11 @@ Rectangle {
             // now just an indeterminate spinner during the check.
             contactQualityModal.preScanMode = bloodFlow.clinicalStartPending
             contactQualityModal.reset(bloodFlow.clinicalStartPending)
+        }
+        function onHeadsetOrientationChecked(state, message) {
+            // #809: an upside-down headset swaps left and right. Shown as a
+            // banner in the check's dialog; it does not fail the check.
+            contactQualityModal.orientationWarning = message
         }
         function onContactQualityCheckFinished(ok, error, warnings) {
             if (bloodFlow.clinicalStartPending) {

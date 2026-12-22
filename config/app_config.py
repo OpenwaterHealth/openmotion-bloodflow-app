@@ -77,6 +77,16 @@ APP_CONFIG = {
     # Research-only (#598): export the History → Export CSV file into data/
     # automatically when each scan ends. Never exports on a clinical build.
     "autoExportCsv": False,
+    # ScanHub (#795): with engineering mode on, upload every finished scan
+    # to the lab's ScanHub server and show its viewer link. Research builds
+    # only. The access token is not a config key: it is kept in the
+    # settings table under "scanhubToken" so it never reaches the startup
+    # report or the audit log. The addresses are the server's LAN IP
+    # (scanhub.local resolves only on the server's own subnet).
+    "scanhubAutoUpload": True,
+    "scanhubUploadUrl": "http://192.168.1.116:8091",
+    "scanhubViewerUrl": "http://192.168.1.116:8090",
+    "scanhubCollection": "open-motion-app",
     "writeTelemetryCsv": False,
     "leftMask": 102,
     "rightMask": 102,
@@ -151,6 +161,14 @@ APP_CONFIG = {
     # 20-2200. Writes the TA driver's pulse_width register at scan start.
     "altLaserPulseWidthEnabled": False,
     "altLaserPulseWidthUsec": 500,
+    # Warm-up mode (1.7): the first scan or check of each app launch first
+    # runs the cameras for warmUpMinutes with the laser trigger off, the
+    # seed CW current at 0, the app's TEC setpoint unwritten and the console
+    # fan off, then loads the laser and starts. Persisted (unlike the other
+    # engineering keys) because the hold starts at console connect, before
+    # anyone can unlock engineering mode. Ignored on a plain clinical build.
+    "warmUpEnabled": False,
+    "warmUpMinutes": 5,
     # Beta/prerelease channel for both updaters; effective only in a
     # Research build with engineering mode unlocked.
     "downloadBetaUpdates": False,
@@ -247,6 +265,7 @@ CONSTANT_KEYS = frozenset({
     "support_email", "connectionTimeoutSec", "requireConsole", "minSensors",
     "updateRepo", "updateApiUrl", "writeCorrectedCsv", "liveCacheMaxSeconds",
     "bug_report_smtp",
+    "scanhubUploadUrl", "scanhubViewerUrl", "scanhubCollection",
 })
 
 SESSION_KEYS = frozenset({
@@ -270,10 +289,16 @@ PREFERENCE_KEYS = frozenset({
     # engineeringMode is session-only. autoExportCsv is gated on
     # !clinicalMode alone at scan end.
     "writeRawCsv", "rawCsvDurationSec", "autoExportCsv", "writeImuCsv",
+    # ScanHub auto-upload (#795); the scan-end gate also needs
+    # engineeringMode (session-only) and a Research build.
+    "scanhubAutoUpload",
     # Plot display (#783), same (!clinicalMode || engineeringMode) gate as
     # the raw CSVs, re-checked at scan start and in the viewer.
     "motionShadingEnabled", "motionAccelYellowG", "motionAccelRedG",
     "motionGyroYellowDps", "motionGyroRedDps",
+    # Warm-up mode: decided at console connect, so it must outlive the
+    # engineering unlock that sets it. A plain clinical build ignores it.
+    "warmUpEnabled", "warmUpMinutes",
 })
 
 STATE_KEYS = frozenset({

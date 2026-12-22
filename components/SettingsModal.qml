@@ -70,6 +70,7 @@ Item {
     // that first check resolves; onUpdateCheckFailed is reused by both the
     // check and applyUpdate, so appUpdating disambiguates which failed.
     property string appUpdateStatus:       "idle"   // idle | uptodate | available | failed
+    property bool   appUpdateOffline:      false    // last failed check never reached the network (#811)
     property string appLatestVersion:      ""
     property string appDownloadUrl:        ""
     property bool   appUpdating:           false
@@ -794,59 +795,13 @@ Item {
                 // ── Realtime Plot Display ────────────────────────────────────
                 SectionCard {
                     title: "Realtime Plot Display"
-
-                    FieldRow {
-                        visible: !root.clinicalMode
-                        label: "Display mode"
-                        Text {
-                            text: "Mean / Contrast"
-                            color: !root.showBfiBvi ? root.colAccent : root.colTextSec
-                            font.pixelSize: 13
-                            font.weight: !root.showBfiBvi ? Font.DemiBold : Font.Normal
-                        }
-                        PillSwitch {
-                            checked: root.showBfiBvi
-                            onCheckedChanged: root.showBfiBvi = checked
-                        }
-                        Text {
-                            text: "BFI / BVI"
-                            color: root.showBfiBvi ? root.colAccent : root.colTextSec
-                            font.pixelSize: 13
-                            font.weight: root.showBfiBvi ? Font.DemiBold : Font.Normal
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-
-                    FieldRow {
-                        label: "Time window"
-                        StyledCombo {
-                            id: windowCombo
-                            Layout.preferredWidth: 110
-                            model: [3, 5, 15, 30]
-                            displayText: currentValue + " s"
-                            currentIndex: {
-                                var idx = model.indexOf(root.plotWindowSec)
-                                return idx >= 0 ? idx : 2
-                            }
-                            onActivated: root.plotWindowSec = model[currentIndex]
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
-
-                    FieldRow {
-                        visible: !root.clinicalMode
-                        label: "Auto-scale Y-axes"
-                        PillSwitch {
-                            checked: root.autoScale
-                            onCheckedChanged: root.autoScale = checked
-                        }
-                        Text {
-                            text: root.autoScale ? "On" : "Off"
-                            color: root.autoScale ? root.colAccent : root.colTextMuted
-                            font.pixelSize: 12
-                        }
-                        Item { Layout.fillWidth: true }
-                    }
+                    // Display mode, time window and auto-scale live only
+                    // in the plot's own controls (the window pill and the
+                    // ⋯ popup's Metrics / Scale rows), not here too. Every
+                    // row left is research-only or engineering-only, so a
+                    // plain clinical build would get an empty card.
+                    visible: !root.clinicalMode
+                             || MotionInterface.appConfig.engineeringMode === true
 
                     FieldRow {
                         // Research-only (#552). A clinical build always
@@ -984,10 +939,10 @@ Item {
                     title: "Manual Plot Bounds"
 
                     Text {
-                        // Clinical mode hides the auto-scale toggle and always
-                        // uses these bounds, so don't reference it there.
+                        // Clinical mode has no Scale choice and always uses
+                        // these bounds, so don't reference it there.
                         text: root.clinicalMode ? "Y-axis range for the plots."
-                                               : "Used when auto-scale is off."
+                                               : "Used when the plot's Scale is Fixed."
                         color: root.colTextMuted
                         font.pixelSize: 11
                         font.italic: true
@@ -1871,6 +1826,190 @@ Item {
                         Item { Layout.fillWidth: true }
                     }
 
+                    // ── ScanHub (#795) ───────────────────────────────────
+                    // Research builds only (scanhubAvailable). With a token
+                    // saved and the switch on, every scan finished in
+                    // engineering mode is uploaded in the background; the
+                    // connector re-checks the gate at each scan end.
+                    Rectangle {
+                        visible: MotionInterface.scanhubAvailable === true
+                        Layout.fillWidth: true; height: 1; color: root.colBorderSoft
+                    }
+                    Text {
+                        visible: MotionInterface.scanhubAvailable === true
+                        text: "ScanHub"
+                        color: root.colTextPri
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    FieldRow {
+                        visible: MotionInterface.scanhubAvailable === true
+                        label: "ScanHub token"
+                        TextField {
+                            id: scanhubTokenField
+                            objectName: "scanhubTokenField"
+                            Accessible.name: "ScanHub token"
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 30
+                            font.pixelSize: 12
+                            echoMode: TextInput.Password
+                            color: root.colTextPri
+                            placeholderText: MotionInterface.scanhubTokenSet
+                                ? "Saved (type a new one to replace it)"
+                                : "Personal access token from ScanHub → Account"
+                            background: Rectangle {
+                                color: root.colBgInput; radius: 4
+                                border.color: scanhubTokenField.activeFocus ? root.colAccent : root.colBorderSoft
+                                border.width: 1
+                            }
+                        }
+                        ActionButton {
+                            text: "Save"
+                            Layout.preferredWidth: 70
+                            enabled: scanhubTokenField.text.length > 0
+                            onClicked: {
+                                MotionInterface.setScanhubToken(scanhubTokenField.text)
+                                scanhubTokenField.text = ""
+                            }
+                        }
+                        ActionButton {
+                            text: "Clear"
+                            Layout.preferredWidth: 70
+                            visible: MotionInterface.scanhubTokenSet
+                            hoverColor: "#C0392B"
+                            onClicked: MotionInterface.setScanhubToken("")
+                        }
+                    }
+                    FieldRow {
+                        visible: MotionInterface.scanhubAvailable === true
+                        label: "Upload scans"
+                        PillSwitch {
+                            objectName: "scanhubAutoUploadSwitch"
+                            Accessible.name: "Upload scans to ScanHub"
+                            checked: MotionInterface.appConfig.scanhubAutoUpload === true
+                            onToggled: MotionInterface.setConfig("scanhubAutoUpload", checked)
+                        }
+                        Text {
+                            text: MotionInterface.appConfig.scanhubAutoUpload !== true ? "Off"
+                                  : MotionInterface.scanhubTokenSet ? "On — every scan, when it ends"
+                                  : "On, but no token saved"
+                            color: MotionInterface.appConfig.scanhubAutoUpload === true
+                                   && MotionInterface.scanhubTokenSet ? root.colAccent : root.colTextMuted
+                            font.pixelSize: 12
+                        }
+                        Item { Layout.fillWidth: true }
+                        ActionButton {
+                            text: MotionInterface.scanhubBusy ? "Uploading…" : "Upload all scans"
+                            Layout.preferredWidth: 130
+                            enabled: MotionInterface.scanhubTokenSet && !MotionInterface.scanhubBusy
+                            onClicked: MotionInterface.uploadAllScansToScanhub()
+                        }
+                        ActionButton {
+                            text: "Open ScanHub"
+                            Layout.preferredWidth: 110
+                            onClicked: Qt.openUrlExternally(MotionInterface.scanhubViewerUrl)
+                        }
+                    }
+                    FieldRow {
+                        visible: MotionInterface.scanhubAvailable === true
+                                 && (!!MotionInterface.scanhubStatus || !!MotionInterface.scanhubLastUrl)
+                        label: "Last upload"
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Text {
+                                objectName: "scanhubLastUrlText"
+                                visible: MotionInterface.scanhubLastUrl !== ""
+                                Layout.fillWidth: true
+                                elide: Text.ElideMiddle
+                                textFormat: Text.StyledText
+                                text: "<a href=\"" + MotionInterface.scanhubLastUrl + "\">"
+                                      + MotionInterface.scanhubLastUrl + "</a>"
+                                linkColor: root.colAccent
+                                font.pixelSize: 12
+                                onLinkActivated: function(link) { Qt.openUrlExternally(link) }
+                            }
+                            Text {
+                                visible: MotionInterface.scanhubStatus !== ""
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: MotionInterface.scanhubStatus
+                                color: root.colTextMuted
+                                font.pixelSize: 11
+                            }
+                        }
+                    }
+
+                    // ── Warm-up mode (warmup.py) — the first scan or check
+                    // of each launch first runs the cameras with the laser
+                    // off for N minutes. Persisted (a PREFERENCE): the hold
+                    // starts when the console connects at launch, before
+                    // anyone can unlock engineering mode.
+                    Rectangle { Layout.fillWidth: true; height: 1; color: root.colBorderSoft }
+                    FieldRow {
+                        label: "Warm-up mode"
+                        PillSwitch {
+                            objectName: "warmUpSwitch"
+                            Accessible.name: "Warm-up mode"
+                            checked: MotionInterface.appConfig.warmUpEnabled === true
+                            onToggled: MotionInterface.setConfig("warmUpEnabled", checked)
+                        }
+                        Text {
+                            text: MotionInterface.appConfig.warmUpEnabled !== true ? "Off"
+                                  : MotionInterface.warmUpActive ? "Warming up"
+                                  : MotionInterface.warmUpPending ? "On, runs at the next scan or check"
+                                  : "On, done this launch"
+                            color: MotionInterface.appConfig.warmUpEnabled === true ? root.colAccent : root.colTextMuted
+                            font.pixelSize: 12
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    FieldRow {
+                        label: "Warm-up length"
+                        StyledCombo {
+                            objectName: "warmUpMinutesCombo"
+                            Layout.preferredWidth: 180
+                            enabled: MotionInterface.appConfig.warmUpEnabled === true
+                            readonly property var minuteValues: [1, 2, 3, 5, 10, 15, 20, 30, 45, 60]
+                            model: minuteValues.map(function(m) {
+                                return m + (m === 1 ? " minute" : " minutes")
+                                         + (m === 5 ? " (default)" : "")
+                            })
+                            currentIndex: {
+                                var m = MotionInterface.appConfig.warmUpMinutes
+                                var best = minuteValues.indexOf(5)
+                                if (typeof m === "number" && isFinite(m)) {
+                                    var bestD = Infinity
+                                    for (var i = 0; i < minuteValues.length; i++) {
+                                        var d = Math.abs(minuteValues[i] - m)
+                                        if (d < bestD) { bestD = d; best = i }
+                                    }
+                                }
+                                return best
+                            }
+                            onActivated: MotionInterface.setConfig(
+                                "warmUpMinutes", minuteValues[currentIndex])
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+
+                    Text {
+                        visible: MotionInterface.appConfig.warmUpEnabled === true
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: 11
+                        color: root.colTextSec
+                        text: qsTr("Once per app launch, the first scan or check "
+                                   + "runs the cameras for this long with no laser "
+                                   + "pulses, the seed laser current at 0 and the "
+                                   + "console fan off, then loads the laser and TEC "
+                                   + "setpoint and starts. The TEC itself keeps "
+                                   + "regulating from console power-on: the console "
+                                   + "has no way to switch it off. Warm-up frames "
+                                   + "are not saved.")
+                    }
+
                     Rectangle { Layout.fillWidth: true; height: 1; color: root.colBorderSoft }
                     FieldRow {
                         label: "Engineering mode"
@@ -1965,10 +2104,13 @@ Item {
                             color: AppTheme.statusGreen
                             font.pixelSize: 12
                         }
+                        // Neutral, not red (#811): an offline machine is not a
+                        // fault. app_updater emits NO_NETWORK_MESSAGE when the
+                        // query never reached the network.
                         Text {
                             visible: !root.clinicalMode && root.appUpdateStatus === "failed"
-                            text: "Check failed"
-                            color: AppTheme.accentRed
+                            text: root.appUpdateOffline ? "Unable to check for updates (No network)" : "Unable to check for updates"
+                            color: root.colTextSec
                             font.pixelSize: 12
                         }
                         UpdateChip {
@@ -1993,11 +2135,13 @@ Item {
                         target: MotionInterface
                         enabled: !root.clinicalMode
                         function onUpdateAvailable(version, url) {
+                            root.appUpdateOffline = false
                             root.appUpdateStatus = "available"
                             root.appLatestVersion = version
                             root.appDownloadUrl = url
                         }
                         function onUpdateNotAvailable() {
+                            root.appUpdateOffline = false
                             root.appUpdateStatus = "uptodate"
                         }
                         function onUpdateProgress(message) {
@@ -2005,12 +2149,13 @@ Item {
                         }
                         // Shared by both the background check and applyUpdate —
                         // an in-progress update failing should fall back to a
-                        // retryable "Update" chip, not a dead-end "Check failed".
+                        // retryable "Update" chip, not a dead-end "Unable to check for updates".
                         function onUpdateCheckFailed(msg) {
                             if (root.appUpdating) {
                                 root.appUpdating = false
                                 root.appUpdateProgressText = "Update"
                             } else {
+                                root.appUpdateOffline = (msg === "No network connection")
                                 root.appUpdateStatus = "failed"
                             }
                         }
