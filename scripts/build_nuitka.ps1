@@ -122,6 +122,8 @@ if ($Jobs -gt 0) { $args += "--jobs=$Jobs" }
 # is False, but Nuitka follows the import statically regardless of the
 # branch, so tell it not to; openwater.spec does the same with excludes=.
 if ($Variant -eq "clinical") { $args += "--nofollow-import-to=app_updater" }
+# Nor the MCP server (#818), imported on the same constant.
+if ($Variant -eq "clinical") { $args += "--nofollow-import-to=mcp_server,mcp_tools" }
 # What's new (#597) is Research-only: a clinical build never shows it, so its
 # notes file is bundled only into Research.
 if ($Variant -ne "clinical") { $args += "--include-data-files=resources\whats_new.md=resources\whats_new.md" }

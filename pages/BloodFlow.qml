@@ -62,6 +62,58 @@ Rectangle {
 
     property string sessionId: MotionInterface.userLabel || ""
 
+    // What the next scan would use, for the MCP server's get_status (#818).
+    function _reportScanSettings() {
+        if (MotionInterface.noteScanSettings)
+            MotionInterface.noteScanSettings(leftMask, rightMask,
+                                             freeRun ? 0 : durationSec)
+    }
+    onLeftMaskChanged: _reportScanSettings()
+    onRightMaskChanged: _reportScanSettings()
+    onDurationSecChanged: _reportScanSettings()
+    onFreeRunChanged: _reportScanSettings()
+
+    // An action asked for by an AI assistant through the MCP server (#818).
+    // Each one emits the icon bar's own signal, so it runs exactly what the
+    // button runs. Returns "" when done, else why not.
+    function remoteAction(action, args) {
+        if (action === "stop_scan") {
+            if (!bloodFlow.scanning) return "No scan is running."
+            buttonPanel.startStopClicked()
+            return ""
+        }
+        if (bloodFlow.scanning || bloodFlow.scanStartPending)
+            return "A scan is already running or starting."
+        if (bloodFlow.checkRunning) return "A contact check is running."
+        if (!buttonPanel.allConnected)
+            return "The console and at least one sensor must be connected."
+        if (!buttonPanel.camerasReady) return "The devices are still getting ready."
+        // Closing Scan Settings saves its own selection, so close first.
+        modalManager.closeCurrent()
+        if (action === "run_contact_check") {
+            buttonPanel.checkClicked()
+            return ""
+        }
+        if (action !== "start_scan") return "Unknown action."
+        if (args.leftMask !== undefined) {
+            bloodFlow.leftMask = args.leftMask
+            bloodFlow._leftMaskInitialApplied = true
+        }
+        if (args.rightMask !== undefined) {
+            bloodFlow.rightMask = args.rightMask
+            bloodFlow._rightMaskInitialApplied = true
+        }
+        if (args.durationSec !== undefined) {
+            bloodFlow.freeRun = args.durationSec <= 0
+            bloodFlow.durationSec = bloodFlow.freeRun ? 43200 : args.durationSec
+            scanSettingsModal.setDuration(bloodFlow.freeRun, args.durationSec)
+        }
+        if ((bloodFlow.leftMask | bloodFlow.rightMask) === 0)
+            return "No cameras are selected."
+        buttonPanel.startStopClicked()
+        return ""
+    }
+
     // Duration from scan time modal
     property bool freeRun: clinicalMode
     property int durationSec: clinicalMode ? 43200 : 3600  // 12h in clinical mode, 1h default
@@ -430,6 +482,10 @@ Rectangle {
     Connections {
         target: MotionInterface
         function onScanNotesReady() { notesModal.open() }
+        function onRemoteActionRequested(requestId, action, args) {
+            MotionInterface.remoteActionAnswered(
+                requestId, bloodFlow.remoteAction(action, args))
+        }
         // Startup watchdog found no device (research builds only). Don't
         // stomp a modal the user opened during the 12 s window. The
         // watchdog is one-shot, so an offer dropped here is not retried
@@ -753,6 +809,7 @@ Rectangle {
     }
 
     Component.onCompleted: {
+        _reportScanSettings()
         if (clinicalMode) {
             freeRun = true
             durationSec = 43200

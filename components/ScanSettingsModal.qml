@@ -189,6 +189,17 @@ Item {
         secondsField.text = String(s).padStart(2, '0')
     }
 
+    // Set from outside the modal (the MCP server's start_scan, #818), so the
+    // next open shows the duration the scan was started with.
+    function setDuration(isFreeRun, sec) {
+        root.freeRun = isFreeRun
+        if (isFreeRun) return
+        hoursField.text   = String(Math.floor(sec / 3600))
+        minutesField.text = String(Math.floor(sec / 60) % 60)
+        secondsField.text = String(sec % 60)
+        commitDurationFields()
+    }
+
     function setInitialSelection(leftArr, rightArr) {
         leftSensorActive = leftArr
         rightSensorActive = rightArr

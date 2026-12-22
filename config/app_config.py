@@ -236,6 +236,15 @@ APP_CONFIG = {
     # Version whose "What's new" notes the operator last dismissed (#597);
     # None until the first dismissal. See whats_new.py.
     "whatsNewSeenVersion": None,
+    # MCP server (#818): lets an AI assistant on this computer read device
+    # status and scans. Research-only and off by default; the port is on
+    # 127.0.0.1. The access token is not a config key (see motion_connector).
+    "mcpServerEnabled": False,
+    # While the server is on: may the assistant also operate the app (start
+    # and stop scans, which fires the laser, change settings, export)? Off
+    # leaves it read-only.
+    "mcpControlEnabled": True,
+    "mcpServerPort": 8765,
     # A console firmware update finished and the console has not been
     # power-cycled since (#767): the safety FPGAs latch RATE_LOWER_LIMIT
     # across the MCU reset, so the app asks for a power cycle instead of
@@ -264,6 +273,7 @@ CONSTANT_KEYS = frozenset({
     "commVerbose", "verboseCommandHandling",
     "support_email", "connectionTimeoutSec", "requireConsole", "minSensors",
     "updateRepo", "updateApiUrl", "writeCorrectedCsv", "liveCacheMaxSeconds",
+    "mcpServerPort",
     "bug_report_smtp",
     "scanhubUploadUrl", "scanhubViewerUrl", "scanhubCollection",
 })
@@ -296,6 +306,7 @@ PREFERENCE_KEYS = frozenset({
     # the raw CSVs, re-checked at scan start and in the viewer.
     "motionShadingEnabled", "motionAccelYellowG", "motionAccelRedG",
     "motionGyroYellowDps", "motionGyroRedDps",
+    "mcpServerEnabled", "mcpControlEnabled",
     # Warm-up mode: decided at console connect, so it must outlive the
     # engineering unlock that sets it. A plain clinical build ignores it.
     "warmUpEnabled", "warmUpMinutes",

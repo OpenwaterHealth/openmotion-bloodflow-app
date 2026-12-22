@@ -585,6 +585,7 @@ def main():
     # drive is nearly full. Deferred to the first event-loop turn so the
     # QML modal is listening when it fires.
     QTimer.singleShot(0, connector.check_startup_storage)
+    QTimer.singleShot(0, connector.apply_mcp_setting)
     if _plaintext_scan_db:
         QTimer.singleShot(0, lambda: connector.raise_startup_error(
             "E-108", detail=f"{_scan_db_path} is a plaintext database."))

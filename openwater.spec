@@ -287,6 +287,8 @@ runtime_hooks = ["rthook_libusb_paths.py"]
 _excludes = ["PySide6", "shiboken6", "PySide2", "PyQt5"]
 if _is_clinical:
     _excludes.append("app_updater")
+    # The MCP server (#818) is Research-only too.
+    _excludes += ["mcp_server", "mcp_tools"]
     # What's new is Research-only: the clinical connector never shows it,
     # so its notes (which describe Research features) stay out too.
     datas = [d for d in datas if d[0] != _WHATS_NEW]
