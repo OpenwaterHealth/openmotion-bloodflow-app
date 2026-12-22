@@ -70,6 +70,8 @@ plus a small JSON `details` payload. The app records the following events:
 | `engineering_unlock_refused` | An engineering unlock is attempted in a build that has none (a clinical build). | `reason` |
 | `engineering_action_refused` | Calibrate or Test is called without engineering mode. | `action` (`calibrate`/`test_scan`) |
 | `scan_viewed` | A past scan is opened in the viewer. | `label` |
+| `mcp_scan_data_read` | An AI assistant reads scan data through the MCP server (Research builds only). | `tool` (`list_scans`/`get_scan`/`get_scan_data`), `session_id` (not for `list_scans`) |
+| `mcp_token_reset` | The MCP server's access token is replaced. | — |
 | `scan_deleted` | One or more scans are deleted. | `session_ids`, `count` |
 | `audit_log_viewed` | The audit log itself is opened. | `entry_count` |
 | `audit_log_exported` | The audit log is exported to CSV. | `dest`, `row_count` |

@@ -1145,6 +1145,71 @@ Item {
                     }
                 }
 
+                // ── AI assistant access (MCP server, research only, #818) ────
+                SectionCard {
+                    objectName: "mcpCard"
+                    title: "AI Assistant Access (MCP)"
+                    visible: MotionInterface.mcpServerAvailable === true
+
+                    FieldRow {
+                        label: "MCP server"
+                        PillSwitch {
+                            objectName: "mcpServerSwitch"
+                            Accessible.name: "MCP server"
+                            checked: MotionInterface.appConfig.mcpServerEnabled === true
+                            onToggled: MotionInterface.setConfig("mcpServerEnabled", checked)
+                        }
+                        Text {
+                            objectName: "mcpServerStatus"
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: MotionInterface.mcpServerError
+                                  ? MotionInterface.mcpServerError
+                                  : MotionInterface.mcpServerRunning === true
+                                    ? "On — " + MotionInterface.mcpServerUrl : "Off"
+                            color: MotionInterface.mcpServerError
+                                   ? AppTheme.accentYellow
+                                   : MotionInterface.mcpServerRunning === true
+                                     ? root.colAccent : root.colTextMuted
+                            font.pixelSize: 12
+                        }
+                    }
+                    FieldRow {
+                        label: "Connect"
+                        visible: MotionInterface.mcpServerRunning === true
+                        ActionButton {
+                            objectName: "mcpCopyCommandButton"
+                            text: "Copy Claude Code command"
+                            Layout.preferredWidth: 180
+                            onClicked: MotionInterface.copyMcpSetup("command")
+                        }
+                        ActionButton {
+                            objectName: "mcpCopyJsonButton"
+                            text: "Copy JSON"
+                            Layout.preferredWidth: 90
+                            onClicked: MotionInterface.copyMcpSetup("json")
+                        }
+                        ActionButton {
+                            objectName: "mcpResetTokenButton"
+                            text: "Reset token"
+                            Layout.preferredWidth: 100
+                            hoverColor: "#E67E22"
+                            onClicked: MotionInterface.resetMcpToken()
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    Text {
+                        text: "Lets an AI assistant on this computer read device status "
+                              + "and recorded scans. It can't start scans or change "
+                              + "anything. Scan labels, subject names, notes and values "
+                              + "it reads are sent to that assistant's provider."
+                        color: root.colTextMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
+
                 // ── Engineering ──────────────────────────────────────────────
                 SectionCard {
                     title: "Engineering"

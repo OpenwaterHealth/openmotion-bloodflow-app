@@ -22,6 +22,7 @@ import datetime
 import time
 import random
 import re
+import secrets
 import string
 
 from omotion import MotionInterface
@@ -83,6 +84,16 @@ else:
         import app_updater
     except ImportError:   # excluded from this bundle
         app_updater = None
+
+# The MCP server (#818) is compiled out of clinical builds like the updater,
+# the service tool included.
+if _CLINICAL_BUILD:
+    mcp_tools = None
+else:
+    try:
+        import mcp_tools
+    except ImportError:   # excluded from this bundle
+        mcp_tools = None
 
 # The engineering-mode unlock is compiled out of clinical builds the same
 # way (#706): openwater.spec / build_nuitka.ps1 leave ``engineering_unlock``
@@ -1221,6 +1232,7 @@ class MotionConnector(QObject):
     # Unified updates modal (#514): cached app offer + "Update all" batch.
     appUpdateInfoChanged = pyqtSignal()      # notify for appUpdate* properties
     updateBusyChanged = pyqtSignal()         # notify for updateBusy / batchUpdateRunning
+    mcpServerChanged = pyqtSignal()          # notify for the mcpServer* properties
     batchUpdateStep = pyqtSignal(str)        # step starting: "left"/"right"/"console"/"app"
     batchUpdateFinished = pyqtSignal(bool, str)  # ok, msg (ok+app step = app is quitting)
 
@@ -1254,6 +1266,15 @@ class MotionConnector(QObject):
         self._log_path = log_path
         self._support_email = cfg.get("support_email", "support@openwater.health")
         self._bug_report_smtp = cfg.get("bug_report_smtp")
+
+        # MCP server (#818): the running server, and why it isn't running
+        # although it is switched on.
+        self._mcp_server = None
+        self._mcp_error = ""
+        # Kept in the settings table under a name that is no config key, so
+        # it never reaches appConfig, the startup report, the debug bundle
+        # or the audit log's settings diff.
+        self._mcp_token = ""
 
         # Incremental app-log reader behind readAppLog() (engineering
         # Logs window). Created lazily on the first poll.
@@ -3350,6 +3371,7 @@ class MotionConnector(QObject):
         handle_exit stops the MotionInterface (monitoring + device
         teardown) right after this returns."""
         logger.info("Shutting down MotionConnector...")
+        self._stop_mcp_server()
         self.stopCapture()
         try:
             self._audit.log("system_shutdown", {"clean": True})
@@ -4105,6 +4127,8 @@ class MotionConnector(QObject):
             self._refresh_update_checks()
         if old != value and key == "bviLowPassEnabled":
             self._apply_bvi_lpf_setting()
+        if old != value and key == "mcpServerEnabled":
+            self.apply_mcp_setting()
 
     @pyqtSlot('QVariantMap')
     def saveConfigs(self, configs: dict):
@@ -4140,6 +4164,87 @@ class MotionConnector(QObject):
             self._refresh_update_checks()
         if "bviLowPassEnabled" in changes:
             self._apply_bvi_lpf_setting()
+        if "mcpServerEnabled" in changes:
+            self.apply_mcp_setting()
+
+    # ── MCP server for AI assistants (#818) ───────────────────────────
+    # The server and its tools live in mcp_server.py / mcp_tools.py.
+    _MCP_TOKEN_KEY = "mcpToken"
+
+    @pyqtProperty(bool, constant=True)
+    def mcpServerAvailable(self) -> bool:
+        """Research builds only; a --clinical source run counts as clinical."""
+        return (mcp_tools is not None
+                and not self._app_config.get("clinicalMode", False))
+
+    @pyqtProperty(bool, notify=mcpServerChanged)
+    def mcpServerRunning(self) -> bool:
+        return self._mcp_server is not None
+
+    @pyqtProperty(str, notify=mcpServerChanged)
+    def mcpServerUrl(self) -> str:
+        return self._mcp_server.url if self._mcp_server is not None else ""
+
+    @pyqtProperty(str, notify=mcpServerChanged)
+    def mcpServerError(self) -> str:
+        return self._mcp_error
+
+    def apply_mcp_setting(self) -> None:
+        """Start or stop the server to match mcpServerEnabled. main.py calls
+        it once at launch, setConfig on every change."""
+        self._stop_mcp_server()
+        self._mcp_error = ""
+        if self.mcpServerAvailable and self._app_config.get("mcpServerEnabled"):
+            port = int(self._app_config.get(
+                "mcpServerPort", _COMPILED_APP_CONFIG["mcpServerPort"]))
+            try:
+                server = mcp_tools.create_server(
+                    self, self._load_mcp_token(), port)
+                server.start()
+                self._mcp_server = server
+            except OSError as exc:
+                logger.warning("MCP server could not start on port %s: %s",
+                               port, exc)
+                self._mcp_error = (f"Could not start: port {port} is in use "
+                                   "by another program.")
+        self.mcpServerChanged.emit()
+
+    def _stop_mcp_server(self) -> None:
+        server, self._mcp_server = self._mcp_server, None
+        if server is not None:
+            server.stop()
+
+    def _load_mcp_token(self) -> str:
+        """The saved access token, created on first use."""
+        if not self._mcp_token and self._settings_store is not None:
+            saved = self._settings_store.load().get(self._MCP_TOKEN_KEY)
+            self._mcp_token = saved if isinstance(saved, str) else ""
+        return self._mcp_token or self._new_mcp_token()
+
+    def _new_mcp_token(self) -> str:
+        self._mcp_token = secrets.token_urlsafe(32)
+        if self._settings_store is not None:
+            self._settings_store.save({self._MCP_TOKEN_KEY: self._mcp_token})
+        return self._mcp_token
+
+    @pyqtSlot()
+    def resetMcpToken(self) -> None:
+        """Replace the access token, which disconnects every assistant that
+        was set up with the old one."""
+        if not self.mcpServerAvailable:
+            return
+        self._new_mcp_token()
+        self._audit.log("mcp_token_reset")
+        self.apply_mcp_setting()
+
+    @pyqtSlot(str)
+    def copyMcpSetup(self, kind: str) -> None:
+        """Copy how to connect: "command" for Claude Code, else JSON."""
+        if self._mcp_server is None:
+            return
+        build = (mcp_tools.setup_command if kind == "command"
+                 else mcp_tools.setup_json)
+        self.copyToClipboard(build(self._mcp_server.url, self._mcp_token))
 
     # ── Research Average / Aggregate views (#606, #621) ───────────────
     def _derive_side_average(self) -> bool:
