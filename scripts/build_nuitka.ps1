@@ -122,6 +122,13 @@ if ($Jobs -gt 0) { $args += "--jobs=$Jobs" }
 # is False, but Nuitka follows the import statically regardless of the
 # branch, so tell it not to; openwater.spec does the same with excludes=.
 if ($Variant -eq "clinical") { $args += "--nofollow-import-to=app_updater" }
+# SNIRF export (#820) is Research-only (the connector refuses it on a
+# clinical build), so a clinical bundle carries neither the writer nor h5py
+# and its HDF5 DLLs.
+if ($Variant -eq "clinical") {
+    $args += "--nofollow-import-to=snirf_export"
+    $args += "--nofollow-import-to=h5py"
+}
 # What's new (#597) is Research-only: a clinical build never shows it, so its
 # notes file is bundled only into Research.
 if ($Variant -ne "clinical") { $args += "--include-data-files=resources\whats_new.md=resources\whats_new.md" }

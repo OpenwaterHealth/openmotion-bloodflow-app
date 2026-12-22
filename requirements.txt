@@ -24,6 +24,9 @@ keyboard==0.13.5
 # The SDK checks signed firmware images with it before an update writes
 # them (omotion.dfu, SDK 1.14.0, #739). Same pin as the SDK's requirements.txt.
 cryptography==50.0.1
+# SNIRF export (#820, snirf_export.py): the HDF5 writer. Research bundles
+# only; openwater.spec and build_nuitka.ps1 keep it out of clinical ones.
+h5py==3.16.0
 pyinstaller==6.11.1
 # Native compile (#548): Nuitka is the default Windows compiler; PyInstaller
 # stays the fallback and the macOS bundler. A C compiler is needed too: MSVC

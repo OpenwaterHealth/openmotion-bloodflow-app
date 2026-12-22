@@ -245,7 +245,9 @@ Item {
         deleteConfirm.open()
     }
 
-    function requestExport() {
+    // format: "csv" (default) or "snirf" (#820, Research builds only).
+    function requestExport(format) {
+        var snirf = format === "snirf"
         var rows = checkedRows()
         if (rows.length === 0) return
 
@@ -258,6 +260,7 @@ Item {
             // Export by the unique DB session id — labels can collide, and a
             // by-label lookup silently exports the newest match (issue #254).
             exportDialog.exportSessionId = rows[0].sessionId
+            exportDialog.snirf = snirf
             var dir = "file:///" + MotionInterface.directory
             // Windows keeps only the file name of selectedFile and reopens
             // the last folder any Open-Motion.exe saved to. A portable build
@@ -265,7 +268,8 @@ Item {
             // installed one keeps that memory, e.g. a USB stick (#723).
             if (MotionInterface.appConfig.portableMode === true)
                 exportDialog.currentFolder = dir
-            exportDialog.selectedFile = dir + "/" + rows[0].label + "_export.csv"
+            exportDialog.selectedFile = dir + "/" + rows[0].label
+                                        + (snirf ? ".snirf" : "_export.csv")
             exportDialog.open()
             return
         }
@@ -283,6 +287,7 @@ Item {
         }
         exportFolderDialog.pendingSessionIds = ids
         exportFolderDialog.pendingSkipped = skipped
+        exportFolderDialog.snirf = snirf
         exportFolderDialog.open()
     }
 
@@ -779,6 +784,29 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
+                // SNIRF export (#820): Research builds only.
+                Button {
+                    id: exportSnirfBtn
+                    objectName: "exportSnirfButton"
+                    visible: MotionInterface.snirfExportAvailable
+                    text: "Export SNIRF" + (root.checkedCount > 0 ? "  (" + root.checkedCount + ")" : "")
+                    Layout.preferredWidth: 140; Layout.preferredHeight: 36
+                    enabled: root.checkedCount > 0
+                    hoverEnabled: enabled
+                    contentItem: Text {
+                        text: parent.text; font.pixelSize: 13
+                        color: exportSnirfBtn.enabled ? AppTheme.textSecondary : AppTheme.textTertiary
+                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: 6
+                        color: exportSnirfBtn.hovered && exportSnirfBtn.enabled ? AppTheme.bgHover : "transparent"
+                        border.color: exportSnirfBtn.enabled ? AppTheme.borderStrong : AppTheme.textTertiary
+                        border.width: 1
+                    }
+                    onClicked: root.requestExport("snirf")
+                }
+
                 Button {
                     id: exportBtn
                     text: "Export CSV" + (root.checkedCount > 0 ? "  (" + root.checkedCount + ")" : "")
@@ -796,7 +824,7 @@ Item {
                         border.color: exportBtn.enabled ? AppTheme.borderStrong : AppTheme.textTertiary
                         border.width: 1
                     }
-                    onClicked: root.requestExport()
+                    onClicked: root.requestExport("csv")
                 }
                 Button {
                     id: loadBtn
@@ -869,16 +897,19 @@ Item {
     Dialogs.FileDialog {
         id: exportDialog
         objectName: "scanExportDialog"
-        title: "Export Scan CSV"
+        property bool snirf: false
+        title: snirf ? "Export Scan SNIRF" : "Export Scan CSV"
         fileMode: Dialogs.FileDialog.SaveFile
-        nameFilters: ["CSV files (*.csv)", "All files (*)"]
+        nameFilters: snirf ? ["SNIRF files (*.snirf)", "All files (*)"]
+                           : ["CSV files (*.csv)", "All files (*)"]
         property int exportSessionId: -1
         onAccepted: {
             var path = selectedFile.toString().replace("file:///", "")
             // Async: runs on a worker thread; the success toast fires
             // from onScanCsvExportFinished below. By unique session id
             // (labels can collide — #254).
-            MotionInterface.exportScanCsv(exportSessionId, path)
+            if (snirf) MotionInterface.exportScanSnirf(exportSessionId, path)
+            else MotionInterface.exportScanCsv(exportSessionId, path)
         }
     }
 
@@ -888,13 +919,15 @@ Item {
         currentFolder: "file:///" + (MotionInterface.directory || "")
         property var pendingSessionIds: []
         property int pendingSkipped: 0
+        property bool snirf: false
         onAccepted: {
             var folder = selectedFolder.toString().replace("file:///", "")
             // Async: the batch runs on a worker thread; the summary
             // toast fires from onScansExportFinished below, which folds
             // in pendingSkipped (interrupted scans filtered pre-dialog).
             // By unique session id (labels can collide — #254).
-            MotionInterface.exportScansToFolder(pendingSessionIds, folder)
+            if (snirf) MotionInterface.exportScansSnirfToFolder(pendingSessionIds, folder)
+            else MotionInterface.exportScansToFolder(pendingSessionIds, folder)
         }
     }
 

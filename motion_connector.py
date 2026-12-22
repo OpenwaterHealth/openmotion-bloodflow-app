@@ -5178,6 +5178,116 @@ class MotionConnector(QObject):
             self.errorOccurred.emit(f"Export failed:\n{exc}")
             return result
 
+    # ── SNIRF export (#820) ─────────────────────────────────────────────
+    def _snirf_export_available(self) -> bool:
+        """Research builds only: a Clinical scan holds two side averages
+        and no per-camera data, and clinical bundles carry neither
+        snirf_export nor h5py."""
+        return self._app_config.get("clinicalMode") is not True
+
+    @pyqtProperty(bool, constant=True)
+    def snirfExportAvailable(self) -> bool:
+        return self._snirf_export_available()
+
+    @pyqtSlot(int, str)
+    def exportScanSnirf(self, session_id: int, output_path: str) -> None:
+        """History → Export SNIRF for one scan, on a worker thread. The
+        result arrives via scanCsvExportFinished(ok, path), like the CSV
+        export's."""
+        if session_id < 0 or not output_path:
+            self.scanCsvExportFinished.emit(False, output_path or "")
+            return
+        threading.Thread(
+            target=self._export_scan_snirf_worker,
+            args=(int(session_id), output_path),
+            name="scan-snirf-export", daemon=True,
+        ).start()
+
+    def _export_scan_snirf_worker(self, session_id: int,
+                                  output_path: str) -> None:
+        result = self._export_scans_snirf_sync(
+            [session_id], {session_id: output_path})
+        self.scanCsvExportFinished.emit(result["exported"] == 1, output_path)
+
+    @pyqtSlot('QVariantList', str)
+    def exportScansSnirfToFolder(self, session_ids, folder) -> None:
+        """History → Export SNIRF for several scans:
+        ``<folder>/<label>.snirf`` each, on a worker thread. Completion
+        arrives via scansExportFinished(exported, skipped, folder)."""
+        session_ids = [int(x) for x in (session_ids or [])]
+        if not session_ids or not folder:
+            self.scansExportFinished.emit(0, 0, str(folder or ""))
+            return
+        self.notify(f"Exporting {len(session_ids)} scan(s)…", type_="info",
+                    tag="scan-export")
+        threading.Thread(
+            target=self._export_scans_snirf_worker,
+            args=(session_ids, str(folder)),
+            name="scan-batch-snirf-export", daemon=True,
+        ).start()
+
+    def _export_scans_snirf_worker(self, session_ids, folder) -> None:
+        result = self._export_scans_snirf_sync(session_ids, folder)
+        self.scansExportFinished.emit(
+            result["exported"], result["skipped"], folder)
+
+    def _export_scans_snirf_sync(self, session_ids, target) -> dict:
+        """Worker body of both SNIRF slots; unit tests call it directly.
+        ``target`` is a folder (each scan goes to ``<label>.snirf`` in
+        it) or a ``{session_id: path}`` dict. A single-scan failure is
+        reported through errorOccurred; in a batch, failing scans are
+        counted as skipped. Returns ``{"exported": int, "skipped": int}``
+        and never raises."""
+        result = {"exported": 0, "skipped": 0}
+        if not session_ids or not target:
+            return result
+        single = isinstance(target, dict)
+        try:
+            if not self._snirf_export_available():
+                self.errorOccurred.emit(
+                    "SNIRF export is not available in this build.")
+                return result
+            # Lazy: clinical bundles leave snirf_export and h5py out.
+            import snirf_export
+            from omotion import __version__ as sdk_version
+            from omotion.ScanDatabase import ScanDatabase
+            from PyQt6.QtCore import QCoreApplication
+
+            db_path = getattr(self._interface, "scan_db_path", None)
+            if not db_path:
+                self.errorOccurred.emit("No scan database available.")
+                return result
+            app_version = QCoreApplication.applicationVersion() or ""
+            with ScanDatabase(db_path) as db:
+                for sid in session_ids:
+                    try:
+                        sid = int(sid)
+                        if single:
+                            out_path = target[sid]
+                        else:
+                            session = db.get_session(sid) or {}
+                            label = (session.get("session_label")
+                                     or f"scan_{sid}")
+                            out_path = os.path.join(target, f"{label}.snirf")
+                        snirf_export.export_session_snirf(
+                            db, sid, out_path, app_version=app_version,
+                            sdk_version=str(sdk_version))
+                        result["exported"] += 1
+                        logger.info("SNIRF export: sid=%d -> %s",
+                                    sid, out_path)
+                    except Exception as exc:
+                        logger.exception(
+                            "SNIRF export failed for sid %r", sid)
+                        result["skipped"] += 1
+                        if single:
+                            self.errorOccurred.emit(
+                                f"SNIRF export failed:\n{exc}")
+            return result
+        except Exception as exc:
+            logger.exception("SNIRF export failed")
+            self.errorOccurred.emit(f"SNIRF export failed:\n{exc}")
+            return result
+
     # ── Scan-end CSV auto-export (#598) ─────────────────────────────────
     def _auto_export_enabled(self) -> bool:
         """The Research-only Settings switch, re-checked at every scan end
