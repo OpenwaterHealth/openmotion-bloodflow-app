@@ -287,6 +287,10 @@ runtime_hooks = ["rthook_libusb_paths.py"]
 _excludes = ["PySide6", "shiboken6", "PySide2", "PyQt5"]
 if _is_clinical:
     _excludes.append("app_updater")
+    # SNIRF export (#820) is Research-only: keep the writer and the HDF5
+    # library out of the clinical bundle. Guarded by
+    # tests/test_snirf_export.py.
+    _excludes += ["snirf_export", "h5py"]
     # What's new is Research-only: the clinical connector never shows it,
     # so its notes (which describe Research features) stay out too.
     datas = [d for d in datas if d[0] != _WHATS_NEW]
