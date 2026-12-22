@@ -248,6 +248,16 @@ Rectangle {
     // when their ranges differ wildly.
     property real windowSeconds: 15
 
+    // "Max" in the window menu: the window spans the whole scan, from
+    // its first sample to the live edge, and keeps growing with a live
+    // scan (the paint tick resizes it, see _applyMaxWindow). Any pan,
+    // zoom or other window pick leaves it.
+    property bool windowMax: false
+    // Set while _applyMaxWindow resizes the window, so the per-tick
+    // growth doesn't queue a per-plot refit 30 times a second; the
+    // autoscale Timer's evaluation already follows a sliding window.
+    property bool _maxAutoGrow: false
+
     // When displayMode changes (e.g. from the Settings modal flipping
     // BFI/BVI ↔ Mean/Contrast), the previously-fit y-bounds will be
     // for the wrong pair — mean ~100 + contrast ~0.3 would render
@@ -266,7 +276,7 @@ Rectangle {
     property real windowStartT: 0.0
     onFollowLiveChanged: viewer._requestRefit()
     onWindowStartTChanged: viewer._requestRefit()
-    onWindowSecondsChanged: viewer._requestRefit()
+    onWindowSecondsChanged: if (!viewer._maxAutoGrow) viewer._requestRefit()
 
     // The window the cells are drawing — the same math as PlotCell:
     // the last windowSeconds up to the live-edge snapshot when following
@@ -632,6 +642,7 @@ Rectangle {
         // Capture the currently-visible window start so pan/zoom from
         // followLive transitions smoothly (no visual jump). After this
         // the caller mutates windowStartT/windowSeconds freely.
+        viewer.windowMax = false
         if (viewer.followLive) {
             // Use the snapshot (matches what's actually drawn) rather
             // than re-reading source.liveEdge — avoids a one-frame jump
@@ -698,6 +709,7 @@ Rectangle {
     }
 
     function _kbReset() {
+        viewer.windowMax = false
         viewer.windowSeconds = _defaultWindowSeconds
         backToLive()
     }
@@ -910,6 +922,7 @@ Rectangle {
                 var t0 = viewer._hudVisible ? Date.now() : 0
                 viewer._dirty = false
                 viewer.liveEdgeSnapshot = viewer.scanSource ? viewer.scanSource.liveEdge : 0
+                if (viewer.windowMax) viewer._applyMaxWindow(true)
                 if (viewer._refitPending) {
                     // Coalesced per-plot refit (#591), after the snapshot
                     // so the fit and this paint use the same window. The
@@ -935,6 +948,7 @@ Rectangle {
     onScanSourceChanged: {
         viewer.liveEdgeSnapshot = viewer.scanSource ? viewer.scanSource.liveEdge : 0
         viewer.followLive = true
+        if (viewer.windowMax) viewer._applyMaxWindow(false)
         viewer._dirty = true
         // Fresh live source = new scan → clear stale Connection Lost
         // badges. A past (non-live) source keeps the state; its badges
@@ -981,8 +995,26 @@ Rectangle {
         { value: 15,  label: "15 s" },
         { value: 30,  label: "30 s" },
         { value: 60,  label: "1 min" },
-        { value: 300, label: "5 min" }
+        { value: 300, label: "5 min" },
+        { value: viewer._windowMaxValue, label: "Max" }
     ]
+    // Menu value of the "Max" entry: not a length, the whole scan.
+    readonly property real _windowMaxValue: -1
+
+    // The Max window: everything from the scan's start (t = 0) to the
+    // live-edge snapshot, following live, so the cells draw the whole
+    // scan (and a live scan's window grows as it runs). It is not capped
+    // at _maxWindowSeconds: the cells and the DB tail decimate to the
+    // plot width, so the point count doesn't grow with the window.
+    // `growing` is true on the paint tick's per-frame resize.
+    function _applyMaxWindow(growing) {
+        var s = Math.max(viewer._minWindowSeconds, viewer.liveEdgeSnapshot)
+        viewer.followLive = true
+        if (viewer.windowSeconds === s) return
+        viewer._maxAutoGrow = growing
+        viewer.windowSeconds = s
+        viewer._maxAutoGrow = false
+    }
 
     function _labelForWindowSeconds(s) {
         for (var i = 0; i < viewer._windowOptions.length; i++) {
@@ -1008,6 +1040,14 @@ Rectangle {
 
     // Triggered by the bottom-right window-seconds menu.
     function _windowSecondsRequested(s) {
+        if (s === viewer._windowMaxValue) {
+            viewer.windowMax = true
+            viewer._applyMaxWindow(false)
+            viewer._dirty = true
+            console.info("[Plot] windowSeconds → Max (" + viewer.windowSeconds + " s)")
+            return
+        }
+        viewer.windowMax = false
         if (viewer.followLive) {
             viewer.windowSeconds = s
         } else {
@@ -1585,7 +1625,8 @@ Rectangle {
                 anchors.left: parent.left
                 anchors.leftMargin: 14
                 anchors.verticalCenter: parent.verticalCenter
-                text: viewer._labelForWindowSeconds(viewer.windowSeconds)
+                text: viewer.windowMax ? "Max"
+                    : viewer._labelForWindowSeconds(viewer.windowSeconds)
                 color: AppTheme.textPrimary
                 font.pixelSize: 13
                 font.family: "Roboto Mono"
