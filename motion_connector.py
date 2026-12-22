@@ -63,6 +63,7 @@ from motion_config import (
 )
 import error_codes
 import bug_report
+import firmware_update_errors
 import whats_new
 from nan_gap_tracker import NanGapTracker, gap_note_line
 from utils.resource_path import resource_path
@@ -3033,6 +3034,8 @@ class MotionConnector(QObject):
         from omotion.firmware_update import FirmwareUpdater, download_firmware
 
         ok, msg = False, ""
+        updater = None
+        boot_mode = None
         try:
             kind = self._kind_for_device(device_key)
             self.firmwareUpdateProgress.emit(
@@ -3079,6 +3082,14 @@ class MotionConnector(QObject):
                     f"{self._device_label(device_key)} is still starting up; "
                     "try the update again in a moment.")
             try:
+                # #798: catch the bootloader cases the SDK would only refuse
+                # after resetting the unit into DFU, and word them for the user.
+                boot_mode = firmware_update_errors.read_boot_mode(handle)
+                logger.info("Firmware update for %s: boot mode %s", device_key,
+                            boot_mode or "unknown")
+                firmware_update_errors.check_before_dfu(
+                    device_key, self._device_label(device_key), handle,
+                    bin_path, boot_mode)
                 if device_key == "console":
                     # #767: entering DFU alone latches the safety FPGAs, and
                     # update() only returns after the console is back and its
@@ -3087,7 +3098,8 @@ class MotionConnector(QObject):
                     self._mark_console_flashed()
                 self.firmwareUpdateProgress.emit(
                     device_key, "flash", -1, "Entering DFU and flashing…")
-                result = FirmwareUpdater().update(handle, bin_path, progress_cb=_prog)
+                updater = FirmwareUpdater()
+                result = updater.update(handle, bin_path, progress_cb=_prog)
             finally:
                 run_lock.release()
             ok = bool(result.success)
@@ -3102,8 +3114,20 @@ class MotionConnector(QObject):
             else:
                 msg = "Firmware updated. The device restarted with the new version."
         except Exception as e:                       # noqa: BLE001 - reported to UI
-            logger.exception("Firmware update failed for %s", device_key)
             ok, msg = False, str(e)
+            # Prefer what the SDK saw in DFU over the pre-flight reading.
+            seen_mode = (getattr(updater, "last_boot_mode", None)
+                         if updater is not None else None)
+            clear = firmware_update_errors.describe_failure(
+                e, self._device_label(device_key),
+                boot_mode=seen_mode or boot_mode,
+                bootloader_version=getattr(updater, "last_bootloader_version", None))
+            if isinstance(e, firmware_update_errors.FirmwareUpdateRefused):
+                logger.warning("Firmware update for %s refused: %s", device_key, e)
+            else:
+                logger.exception("Firmware update failed for %s", device_key)
+            if clear:
+                msg = clear
         finally:
             self._firmware_update_in_progress = None
             # Force re-detection so the banner/card clear once the new version
