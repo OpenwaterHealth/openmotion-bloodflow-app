@@ -2181,6 +2181,9 @@ Item {
                         property bool updateAvailable: false
                         // #743: the version an update would install.
                         property string latest: ""
+                        // #822: a unit with the Openwater bootloader is never
+                        // offered a firmware update here.
+                        property bool bootloader: false
                         Text {
                             text: !connected ? "Not connected"
                                 : (current || "—")
@@ -2195,8 +2198,16 @@ Item {
                             // Clinical never runs the firmware check, so it must
                             // not claim "Up to date" — show the version only (#386).
                             visible: !root.clinicalMode && connected && !updateAvailable
+                                     && !bootloader
                             text: "Up to date"
                             color: AppTheme.statusGreen
+                            font.pixelSize: 12
+                        }
+                        Text {
+                            // Not "Up to date": the check is skipped for it.
+                            visible: !root.clinicalMode && connected && bootloader
+                            text: "Bootloader unit, not updated from the app"
+                            color: root.colTextMuted
                             font.pixelSize: 12
                         }
                         UpdateChip {
@@ -2211,6 +2222,7 @@ Item {
                         current: MotionInterface.consoleFirmwareVersion
                         updateAvailable: MotionInterface.consoleFirmwareUpdateAvailable
                         latest: MotionInterface.consoleFirmwareLatest
+                        bootloader: MotionInterface.consoleHasBootloader === true
                     }
                     DeviceRow {
                         label: "Left Sensor FW"; dev: "left"
@@ -2218,6 +2230,7 @@ Item {
                         current: MotionInterface.leftSensorFirmwareVersion
                         updateAvailable: MotionInterface.leftSensorFirmwareUpdateAvailable
                         latest: MotionInterface.leftSensorFirmwareLatest
+                        bootloader: MotionInterface.leftSensorHasBootloader === true
                     }
                     DeviceRow {
                         label: "Right Sensor FW"; dev: "right"
@@ -2225,6 +2238,7 @@ Item {
                         current: MotionInterface.rightSensorFirmwareVersion
                         updateAvailable: MotionInterface.rightSensorFirmwareUpdateAvailable
                         latest: MotionInterface.rightSensorFirmwareLatest
+                        bootloader: MotionInterface.rightSensorHasBootloader === true
                     }
 
                     // Hardware identity (#529): the programmed serial number

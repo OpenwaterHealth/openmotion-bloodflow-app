@@ -1531,6 +1531,12 @@ class MotionConnector(QObject):
         self._firmware_update_available: dict[str, bool] = {
             "console": False, "left": False, "right": False,
         }
+        # Boot mode each connected device reported at connect (#822):
+        # "bootloader" / "bare_metal", or "" when unknown. A unit with the
+        # Openwater bootloader is never offered a firmware update.
+        self._device_boot_modes: dict[str, str] = {
+            "console": "", "left": "", "right": "",
+        }
         self._firmware_latest_by_kind: dict[str, str] = {}   # "console"/"sensor" -> tag
         self._firmware_checking_kinds: set = set()           # in-flight network checks
         self._firmware_check_lock = threading.Lock()         # guards check-then-add on _firmware_checking_kinds
@@ -2625,6 +2631,24 @@ class MotionConnector(QObject):
     def rightSensorFirmwareUpdateAvailable(self) -> bool:
         return self._firmware_update_available["right"]
 
+    def _has_bootloader(self, name: str) -> bool:
+        return (self._device_boot_modes.get(name)
+                == firmware_update_errors.BOOTLOADER)
+
+    # #822: a unit with the Openwater bootloader gets no update offer; the
+    # Settings rows say so instead of claiming "Up to date".
+    @pyqtProperty(bool, notify=firmwareUpdateInfoChanged)
+    def consoleHasBootloader(self) -> bool:
+        return self._has_bootloader("console")
+
+    @pyqtProperty(bool, notify=firmwareUpdateInfoChanged)
+    def leftSensorHasBootloader(self) -> bool:
+        return self._has_bootloader("left")
+
+    @pyqtProperty(bool, notify=firmwareUpdateInfoChanged)
+    def rightSensorHasBootloader(self) -> bool:
+        return self._has_bootloader("right")
+
     @pyqtProperty(str, notify=firmwareUpdateInfoChanged)
     def consoleFirmwareLatest(self) -> str:
         return self._firmware_latest["console"]
@@ -3081,7 +3105,10 @@ class MotionConnector(QObject):
         if self._device_serials.get(name):
             self._device_serials[name] = ""
             self.deviceIdentityChanged.emit()
-        if self._firmware_update_available.get(name):
+        had_boot_mode = bool(self._device_boot_modes.get(name))
+        if name in self._device_boot_modes:
+            self._device_boot_modes[name] = ""
+        if self._firmware_update_available.get(name) or had_boot_mode:
             self._firmware_update_available[name] = False
             self._firmware_latest[name] = ""
             self.firmwareUpdateInfoChanged.emit()
@@ -3140,7 +3167,27 @@ class MotionConnector(QObject):
         if name in self._firmware_versions:
             self._firmware_versions[name] = fw
             self.firmwareVersionsChanged.emit()
+        self._refresh_boot_mode(name, handle)
         self._maybe_check_firmware_update(name)
+
+    def _refresh_boot_mode(self, name: str, handle) -> None:
+        """Cache whether this device runs under the Openwater bootloader
+        (#822), so the update check can skip it. Research only: a clinical
+        build never checks for firmware, so it never asks. Device I/O, so it
+        runs on the bring-up worker; unknown (old firmware, old SDK, failed
+        read) stays "" and the device is offered updates as before."""
+        if name not in self._device_boot_modes:
+            return
+        if self._app_config.get("clinicalMode", False):
+            return
+        mode = ""
+        if handle is not None:
+            mode = firmware_update_errors.read_boot_mode(handle) or ""
+        if mode != self._device_boot_modes[name]:
+            self._device_boot_modes[name] = mode
+            self.firmwareUpdateInfoChanged.emit()
+        if mode:
+            logger.info("Boot mode for %s: %s", name, mode)
 
     def _refresh_device_identity(self, name: str) -> str:
         """Re-read a device's programmed serial number, cache it for
@@ -3230,6 +3277,12 @@ class MotionConnector(QObject):
         beta = self._beta_enabled()
         avail = (bool(installed) and bool(latest)
                  and is_update_available(installed, latest, prerelease=beta))
+        if avail and self._has_bootloader(name):
+            # #822: no update offer for a unit with the Openwater bootloader.
+            logger.info("Firmware %s is available for %s (running %s), but it "
+                        "has the Openwater bootloader: not offering the update",
+                        latest, name, installed)
+            avail = False
         self._firmware_latest[name] = latest
         self._firmware_update_available[name] = avail
         self.firmwareUpdateInfoChanged.emit()
