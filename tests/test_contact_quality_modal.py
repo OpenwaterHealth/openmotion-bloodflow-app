@@ -573,3 +573,39 @@ def test_no_data_text_matches_the_connector_wording(cq_modal):
     from motion_connector import MotionConnector
 
     assert cq_modal.property("noDataText") == MotionConnector._warning_text("no_signal")
+
+
+# ── Headset orientation banner (#809) ───────────────────────────────────────
+
+ORIENTATION_TEXT = "The headset appears to be upside down."
+
+
+def test_orientation_banner_shows_on_a_passing_check(cq_harness):
+    """An upside-down headset passes contact quality, so the warning rides
+    the OK state: banner, title and border all say so."""
+    modal = cq_harness(in_window=True)
+    modal.setProperty("orientationWarning", ORIENTATION_TEXT)
+    modal.setProperty("state_", "ok")
+    modal.setProperty("visible", True)
+    banner = modal.findChild(QObject, "cqOrientationBanner")
+    assert banner is not None and banner.property("visible") is True
+    assert modal.property("label") == "Check headset orientation"
+    modal.setProperty("visible", False)
+
+
+def test_reset_clears_the_orientation_warning(cq_harness):
+    modal = cq_harness(in_window=True)
+    modal.setProperty("orientationWarning", ORIENTATION_TEXT)
+    QMetaObject.invokeMethod(modal, "reset", Q_ARG("QVariant", False))
+    assert modal.property("orientationWarning") == ""
+    modal.setProperty("state_", "ok")
+    assert modal.property("label") == "Good signal quality"
+    banner = modal.findChild(QObject, "cqOrientationBanner")
+    assert banner.property("visible") is False
+    modal.setProperty("visible", False)
+
+
+def test_bloodflow_feeds_the_orientation_signal_to_the_modal():
+    text = _bloodflow_text()
+    start = text.index("function onHeadsetOrientationChecked")
+    assert "contactQualityModal.orientationWarning = message" in text[start:start + 400]
