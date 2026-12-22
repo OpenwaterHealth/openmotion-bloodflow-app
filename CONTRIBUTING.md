@@ -24,7 +24,7 @@ GitHub Issue
   → version tag on main
 ```
 
-* `next` is the integration branch: every change lands there first, through a pull request. Never open a pull request against `main`. It only receives `next` when a release is cut.
+* `next` is the integration branch: every change lands there first, through a pull request. Never open a pull request against `main`. It only receives `next` when a release is cut, or a `release/X.Y.Z` branch when a patch release ships (see [Patch Releases](#patch-releases)).
 * Branch from the latest `next`: one issue per branch, named `feature/<issue-number>-short-description`.
 * Pre-release builds for testing (`X.Y.Z-dev.N`, `X.Y.Z-rc.N`) are tagged from `next`. A full release (`X.Y.Z`) is tagged on `main` after `next` has been merged into it. See [From Merge to Release](#from-merge-to-release).
 * Pull requests are merged with a merge commit, not squashed, so your commits land on `next` exactly as you wrote them. Keep them small, focused and well described.
@@ -47,6 +47,28 @@ After your pull request merges into `next`, it reaches users through three kinds
 **If your change depends on an SDK change:** a development build picks up SDK changes as soon as they merge into the SDK's `next` branch. A release candidate gets them only after they are in an SDK release on PyPI and `sdk-version.txt` has been updated to that release. CI fails a release candidate or full release build whose installed SDK differs from `sdk-version.txt`. Link the SDK issue or pull request from your issue so the maintainers know to update the pin before the release candidate.
 
 Your issue stays open through this: it is verified in a development build or release candidate that contains the change, and the maintainers close it then (see [Pull Request Process](#-pull-request-process)).
+
+## Patch Releases
+
+Sometimes a fix has to ship before the version on `next` is ready, for example an urgent bug found in the current production release. That fix ships as a **patch release**, `X.Y.Z+1`, built from the last production release plus the fix and nothing else. Work in progress on `next` never rides along.
+
+```
+X.Y.Z tag (on main)
+  → release/X.Y.Z+1                            (cut from the X.Y.Z tag)
+  → Pull Request into release/X.Y.Z+1          (the fix, one issue per PR)
+  → X.Y.Z+1-rc.N tags on release/X.Y.Z+1       (QA verifies here)
+  → release/X.Y.Z+1 → main in a release PR     (merge commit)
+  → X.Y.Z+1 tag on main
+  → main → next in a merge-back PR             (carries the fix forward)
+```
+
+* **Start from the tag, not from `next`.** A maintainer creates `release/X.Y.Z+1` from the last production tag (`git switch -c release/1.5.5 1.5.4`). `main` normally sits exactly on that tag.
+* **Fix the oldest branch first.** The fix gets an issue with milestone `X.Y.Z+1`, and its pull request targets `release/X.Y.Z+1`, not `next` (`Refs #N`, signed off, as usual). If the fix already exists on `next`, cherry-pick it with `git cherry-pick -x` onto the release branch instead of rewriting it.
+* **Release candidates come from the release branch.** Tag `X.Y.Z+1-rc.N` on `release/X.Y.Z+1`. CI builds a tag from any branch, signs it, and installs the SDK pinned in `sdk-version.txt`, the same as any rc.
+* **SDK fixes follow the same pattern.** If the patch needs an SDK change, the SDK ships its own patch release from its last release tag. Then `sdk-version.txt` is bumped on the app's release branch.
+* **Ship from `main`.** Merge `release/X.Y.Z+1` into `main` with a merge commit, then tag `X.Y.Z+1` on `main`.
+* **Merge back, don't cherry-pick forward.** Open a pull request from `main` into `next` and merge it with a merge commit. Resolve any conflicts in that PR. The fix then exists as one commit on every branch, and `git tag --contains` tells the truth. Long-lived branches that rebase onto `next` pick it up from their next rebase.
+* Delete `release/X.Y.Z+1` once the merge-back has landed. The tag is the record.
 
 ---
 
