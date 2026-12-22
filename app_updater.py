@@ -409,6 +409,29 @@ def release_page_url(cfg, tag: str) -> str:
     return f"{base}/tag/{tag}" if tag else base
 
 
+# The message ``check_for_updates`` emits through ``updateCheckFailed`` when
+# the release query never reached the server (offline, DNS failure, refused
+# connection, timeout). Settings matches on it to say "Unable to check for
+# updates (No network)" in a neutral color instead of a red "Check failed"
+# (#811).
+NO_NETWORK_MESSAGE = "No network connection"
+
+
+def is_network_error(exc: BaseException) -> bool:
+    """True when ``exc`` means the update query could not reach the network.
+
+    An ``HTTPError`` is a ``URLError`` subclass but means the server answered
+    (rate limit, 404, ...), so it is not a network error. A ``URLError``
+    wrapping a non-OSError reason (e.g. an unknown URL scheme) is not one
+    either."""
+    import urllib.error
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    if isinstance(exc, urllib.error.URLError):
+        return isinstance(exc.reason, (OSError, TimeoutError))
+    return isinstance(exc, (OSError, TimeoutError))
+
+
 def check_for_updates(connector) -> None:
     """Query GitHub for a newer release and emit the connector's update
     signals. Runs on the connector's background thread; the connector has
@@ -477,7 +500,8 @@ def check_for_updates(connector) -> None:
 
     except Exception as e:
         logger.warning("Update check failed: %s", e)
-        connector.updateCheckFailed.emit(str(e))
+        connector.updateCheckFailed.emit(
+            NO_NETWORK_MESSAGE if is_network_error(e) else str(e))
 
 
 def apply_update(connector, download_url: str) -> bool:

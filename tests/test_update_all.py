@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import firmware_update_errors
 import motion_connector
 from motion_connector import MotionConnector, READY, RUNNING
 
@@ -19,6 +20,8 @@ pytestmark = pytest.mark.unit
 @pytest.fixture(autouse=True)
 def _no_network_check(monkeypatch):
     monkeypatch.setattr(motion_connector, "check_latest", lambda kind, **_: None)
+    # Never enumerate real USB for the #798 "already in DFU" pre-check.
+    monkeypatch.setattr(firmware_update_errors, "dfu_devices_present", lambda: 0)
 
 
 @pytest.fixture
