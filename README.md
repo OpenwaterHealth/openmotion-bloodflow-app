@@ -95,8 +95,9 @@ xattr -dr com.apple.quarantine "/Applications/Open-Motion Research.app"
   **Settings → Data Output → Auto-export CSV** to export each scan when it ends.
   The [CSV format reference](docs/csv-formats.md) describes every column of the
   exported, raw and telemetry CSVs.
-- **AI assistants** can read device status and scans through a built-in
-  [MCP server](docs/mcp-server.md). Research builds only, off by default.
+- **AI assistants** can operate the app (start and stop scans, run a contact
+  check, read the data) through a built-in [MCP server](docs/mcp-server.md).
+  Research builds only, off by default.
 - **Errors** show a stable code such as `E-104`. The
   [error code catalog](docs/ERROR_CODES.md) explains each code and what to do
   about it.

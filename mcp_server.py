@@ -70,6 +70,7 @@ class Tool:
     handler: Callable[..., Any]
     properties: Dict[str, dict] = field(default_factory=dict)
     required: tuple = ()
+    read_only: bool = True
 
     def definition(self) -> dict:
         schema = {"type": "object", "properties": self.properties,
@@ -81,8 +82,10 @@ class Tool:
             "title": self.title,
             "description": self.description,
             "inputSchema": schema,
-            "annotations": {"readOnlyHint": True, "destructiveHint": False,
-                            "idempotentHint": True, "openWorldHint": False},
+            "annotations": {"readOnlyHint": self.read_only,
+                            "destructiveHint": False,
+                            "idempotentHint": self.read_only,
+                            "openWorldHint": False},
         }
 
     def check_arguments(self, args: dict) -> None:
@@ -108,7 +111,9 @@ _TYPES = {
 
 
 def _check_value(name: str, value: Any, schema: dict) -> None:
-    kind = schema["type"]
+    kind = schema.get("type")
+    if kind is None:        # any JSON value; the tool checks it
+        return
     if not _TYPES[kind](value):
         raise ToolError(f"{name} must be of type {kind}")
     if "enum" in schema and value not in schema["enum"]:
@@ -313,12 +318,14 @@ class McpServer:
     """The HTTP endpoint on its own thread. ``start`` raises OSError when the
     port is taken."""
 
-    def __init__(self, protocol: McpProtocol, token: str, port: int):
+    def __init__(self, protocol: McpProtocol, token: str, port: int,
+                 on_stop: Optional[Callable[[], None]] = None):
         if not token:
             raise ValueError("the MCP server needs an access token")
         self._protocol = protocol
         self._token = token.encode("utf-8")
         self._port = int(port)
+        self._on_stop = on_stop
         self._httpd: Optional[_HttpServer] = None
 
     @property
@@ -346,6 +353,8 @@ class McpServer:
         if httpd is not None:
             httpd.shutdown()
             httpd.server_close()
+            if self._on_stop is not None:
+                self._on_stop()
             logger.info("MCP server stopped")
 
     # ── request checks ───────────────────────────────────────────────────

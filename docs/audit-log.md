@@ -71,9 +71,10 @@ plus a small JSON `details` payload. The app records the following events:
 | `engineering_action_refused` | Calibrate or Test is called without engineering mode. | `action` (`calibrate`/`test_scan`) |
 | `scan_viewed` | A past scan is opened in the viewer. | `label` |
 | `mcp_scan_data_read` | An AI assistant reads scan data through the MCP server (Research builds only). | `tool` (`list_scans`/`get_scan`/`get_scan_data`), `session_id` (not for `list_scans`) |
+| `mcp_action` | An AI assistant uses a control tool of the MCP server (start or stop a scan, contact check, subject, notes, setting, export, show a scan). Written whether or not the app carried it out, in addition to the action's own events. | `tool`, `arguments` (scan notes as a character count only), `refused` (the reason, when the app refused), `failed` (when it failed unexpectedly) |
 | `mcp_token_reset` | The MCP server's access token is replaced. | — |
 | `scan_deleted` | One or more scans are deleted. | `session_ids`, `count` |
-| `audit_log_viewed` | The audit log itself is opened. | `entry_count` |
+| `audit_log_viewed` | The audit log itself is opened. | `entry_count`, `source` (`mcp` when an AI assistant read it through the MCP server) |
 | `audit_log_exported` | The audit log is exported to CSV. | `dest`, `row_count` |
 | `debug_bundle_created` | The "Send Debug Logs" button is used. | `dest`, `file_count`, `log_count`, `bytes`, `window_hours` |
 

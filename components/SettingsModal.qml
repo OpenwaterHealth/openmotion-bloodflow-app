@@ -147,6 +147,11 @@ Item {
     }
 
     Component.onCompleted: _loadFromConfig()
+    // A setting changed from outside this modal (the MCP server, #818).
+    Connections {
+        target: MotionInterface
+        function onRemoteSettingsChanged() { root._loadFromConfig() }
+    }
 
     function lpfCutoffLabel() {
         var hz = MotionInterface.appConfig.bviLowPassCutoffHz
@@ -1130,6 +1135,25 @@ Item {
                         }
                     }
                     FieldRow {
+                        label: "Allow control"
+                        PillSwitch {
+                            objectName: "mcpControlSwitch"
+                            Accessible.name: "Allow control"
+                            checked: MotionInterface.appConfig.mcpControlEnabled === true
+                            onToggled: MotionInterface.setConfig("mcpControlEnabled", checked)
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: MotionInterface.appConfig.mcpControlEnabled === true
+                                  ? "On — it can start and stop scans (laser on) and change settings"
+                                  : "Off — read only"
+                            color: MotionInterface.appConfig.mcpControlEnabled === true
+                                   ? root.colAccent : root.colTextMuted
+                            font.pixelSize: 12
+                        }
+                    }
+                    FieldRow {
                         label: "Connect"
                         visible: MotionInterface.mcpServerRunning === true
                         ActionButton {
@@ -1155,9 +1179,10 @@ Item {
                     }
                     Text {
                         text: "Lets an AI assistant on this computer read device status "
-                              + "and recorded scans. It can't start scans or change "
-                              + "anything. Scan labels, subject names, notes and values "
-                              + "it reads are sent to that assistant's provider."
+                              + "and recorded scans and, with control allowed, operate the "
+                              + "app. Everything it does is in the audit log. Scan labels, "
+                              + "subject names, notes and values it reads are sent to that "
+                              + "assistant's provider."
                         color: root.colTextMuted
                         font.pixelSize: 11
                         wrapMode: Text.WordWrap

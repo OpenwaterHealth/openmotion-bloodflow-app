@@ -1,16 +1,20 @@
 """The MCP server for AI assistants (#818): protocol, access checks, the
-read-only tools, and the Research-only / off-by-default gates."""
+reading and control tools, what stays out of reach, and the Research-only /
+off-by-default gates."""
 
 import http.client
 import json
 import re
 import socket
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 from omotion.ScanDatabase import ScanDatabase
+from PyQt6.QtCore import QCoreApplication
 
 import mcp_server
 import mcp_tools
@@ -39,7 +43,8 @@ def make(tmp_path):
         iface.scan_db_path = str(tmp_path / "scans.db")
         iface.get_sdk_version.return_value = "9.9.9"
         cfg = {"clinicalMode": False, "mcpServerEnabled": True,
-               "mcpServerPort": 0, "connectionTimeoutSec": 0, **cfg}
+               "mcpControlEnabled": True, "mcpServerPort": 0,
+               "connectionTimeoutSec": 0, **cfg}
         c = MotionConnector(
             interface=iface, app_config=cfg, baseline_config={},
             settings_store=SettingsStore(iface.scan_db_path),
@@ -108,6 +113,39 @@ def _call(c, tool, **args):
         return result["content"][0]["text"]
     assert json.loads(result["content"][0]["text"]) == result["structuredContent"]
     return result["structuredContent"]
+
+
+def _operate(c, tool, **args):
+    """A control tool: the request waits on a worker thread while this one,
+    the GUI thread, runs the queued work."""
+    box = {}
+    worker = threading.Thread(
+        target=lambda: box.update(result=_call(c, tool, **args)))
+    worker.start()
+    deadline = time.monotonic() + 10
+    while worker.is_alive() and time.monotonic() < deadline:
+        QCoreApplication.processEvents()
+        time.sleep(0.005)
+    worker.join(1)
+    return box["result"]
+
+
+@pytest.fixture
+def page():
+    """Stands in for the scan page: answers the connector's requests the way
+    pages/BloodFlow.qml does, and records them."""
+    def attach(c, refusal="", on_action=None):
+        asked = []
+
+        def answer(request_id, action, args):
+            asked.append((action, dict(args)))
+            if on_action and not refusal:
+                on_action(action)
+            c.remoteActionAnswered(request_id, refusal)
+
+        c.remoteActionRequested.connect(answer)
+        return asked
+    return attach
 
 
 def _events(c, event):
@@ -206,13 +244,192 @@ def test_stateless_errors(make):
 
 
 # ── tools ───────────────────────────────────────────────────────────────
-def test_the_tool_list_is_exactly_these_and_read_only(make):
-    """Adding a tool that changes anything needs a decision, not a merge."""
+READ_TOOLS = ["get_status", "get_live_readings", "list_scans", "get_scan",
+              "get_scan_data", "read_app_log", "read_audit_log", "get_settings"]
+CONTROL_TOOLS = ["start_scan", "stop_scan", "run_contact_check", "set_subject",
+                 "set_scan_notes", "change_setting", "export_scan", "show_scan"]
+
+
+def test_the_tool_list_is_exactly_these(make):
+    """A new tool needs a decision, not a merge: nothing here deletes a scan,
+    touches the audit log, updates firmware or the app, or calibrates."""
     tools = _post(make(), _rpc("tools/list"))[1]["result"]["tools"]
-    assert [t["name"] for t in tools] == [
-        "get_status", "get_live_readings", "list_scans", "get_scan",
-        "get_scan_data", "read_app_log"]
-    assert all(t["annotations"]["readOnlyHint"] for t in tools)
+    assert [t["name"] for t in tools] == READ_TOOLS + CONTROL_TOOLS
+    assert [t["name"] for t in tools
+            if t["annotations"]["readOnlyHint"]] == READ_TOOLS
+
+
+def test_control_can_be_switched_off(make):
+    c = make(mcpControlEnabled=False)
+    tools = _post(c, _rpc("tools/list"))[1]["result"]["tools"]
+    assert [t["name"] for t in tools] == READ_TOOLS
+    body = _post(c, _rpc("tools/call", {"name": "start_scan"}))[1]
+    assert body["error"]["code"] == -32602
+    assert _call(c, "get_status")["control_allowed"] is False
+    c.setConfig("mcpControlEnabled", True)       # applies without a relaunch
+    tools = _post(c, _rpc("tools/list"))[1]["result"]["tools"]
+    assert [t["name"] for t in tools] == READ_TOOLS + CONTROL_TOOLS
+
+
+# ── control ─────────────────────────────────────────────────────────────
+def test_start_scan_presses_the_start_button(make, page):
+    c = make()
+    asked = page(c, on_action=lambda _: setattr(c, "_capture_running", True))
+    toasts = []
+    c.notificationRequested.connect(lambda toast: toasts.append(toast["text"]))
+    out = _operate(c, "start_scan", duration_s=30, left_cameras=[1, 8],
+                   right_cameras=[], subject="p 07")
+    assert asked == [("start_scan",
+                      {"durationSec": 30, "leftMask": 129, "rightMask": 0})]
+    assert (out["state"], out["subject"]) == ("running", "owP07")
+    assert any("AI assistant" in text for text in toasts)
+    assert _events(c, "mcp_action") == [{"tool": "start_scan", "arguments": {
+        "duration_s": 30, "left_cameras": [1, 8], "right_cameras": [],
+        "subject": "p 07"}}]
+
+
+def test_a_refused_start_says_why_and_is_audited(make, page):
+    c = make()
+    page(c, refusal="The console and at least one sensor must be connected.")
+    out = _operate(c, "start_scan")
+    assert out == "The console and at least one sensor must be connected."
+    assert _events(c, "mcp_action") == [
+        {"tool": "start_scan", "arguments": {}, "refused": out}]
+
+
+def test_a_start_that_fails_reports_the_apps_error(make, page):
+    c = make()
+    page(c, on_action=lambda _: c.notify("Laser safety check failed.", "error"))
+    assert _operate(c, "start_scan") == "Laser safety check failed."
+
+
+def test_without_the_scan_page_nothing_starts(make):
+    assert "did not respond" in _operate(make(), "start_scan")
+
+
+def test_stop_scan(make, page):
+    c = make()
+    c._capture_running = True
+    asked = page(c, on_action=lambda _: setattr(c, "_capture_running", False))
+    assert _operate(c, "stop_scan")["state"] == "stopped"
+    assert asked == [("stop_scan", {})]
+
+
+def test_contact_check_returns_the_result(make, page):
+    c = make()
+    page(c, on_action=lambda _: c.contactQualityCheckFinished.emit(
+        False, "", [{"camera": "Left 3", "typeKey": "poor_contact",
+                     "typeText": "Poor contact", "value": 1.234}]))
+    assert _operate(c, "run_contact_check") == {
+        "passed": False, "error": None, "problems": [
+            {"camera": "Left 3", "problem": "Poor contact", "value": 1.23}]}
+
+
+def test_subject_and_notes(make):
+    c = make()
+    assert _operate(c, "set_subject", subject="ab-12") == {"subject": "owAB12"}
+    assert "letters or digits" in _operate(c, "set_subject", subject="--")
+    _operate(c, "set_scan_notes", text="first")
+    assert _operate(c, "set_scan_notes", text="second") == {
+        "notes": "first\nsecond"}
+    assert _operate(c, "set_scan_notes", text="only", mode="replace") == {
+        "notes": "only"}
+    assert c.scanNotes == "only"
+    # The notes themselves stay out of the audit log.
+    assert _events(c, "mcp_action")[-1]["arguments"] == {
+        "text": "4 characters", "mode": "replace"}
+    c._capture_running = True
+    assert "during a scan" in _operate(c, "set_subject", subject="x1")
+
+
+def test_change_setting(make):
+    c = make(plotWindowSec=5, writeRawCsv=False)
+    reloads = []
+    c.remoteSettingsChanged.connect(lambda: reloads.append(1))
+    assert _operate(c, "change_setting", key="plotWindowSec", value=10) == {
+        "plotWindowSec": 10}
+    assert _operate(c, "change_setting", key="writeRawCsv", value=True) == {
+        "writeRawCsv": True}
+    assert c._write_raw_csv is True and len(reloads) == 2
+    assert _events(c, "settings_changed")[-2:] == [
+        {"changes": {"plotWindowSec": {"old": 5, "new": 10}}},
+        {"changes": {"writeRawCsv": {"old": False, "new": True}}}]
+    assert _call(c, "get_settings")["settings"]["plotWindowSec"] == 10
+
+
+@pytest.mark.parametrize("key, value, message", [
+    ("mcpServerEnabled", False, "can't be changed"),
+    ("mcpControlEnabled", False, "can't be changed"),
+    ("engineeringMode", True, "can't be changed"),
+    ("clinicalMode", True, "can't be changed"),
+    ("forceLaserFail", True, "can't be changed"),
+    ("scanDataStallTimeoutSec", 0, "can't be changed"),
+    ("warmUpEnabled", True, "needs engineering mode"),
+    ("plotWindowSec", "ten", "needs a value like"),
+    ("plotWindowSec", 0, "between 1 and 3600"),
+    ("darkMode", 1, "needs a value like"),
+    ("plotViewMode", "sideways", "must be one of"),
+    ("bfiColor", "red", "must look like"),
+    ("bfiMax", float("nan"), "needs a value like")])
+def test_settings_it_may_not_change(make, key, value, message):
+    c = make()
+    before = dict(c._app_config)
+    out = _operate(c, "change_setting", key=key, value=value)
+    assert message in out
+    assert c._app_config == before
+
+
+def test_engineering_settings_follow_engineering_mode(make):
+    c = make(engineeringMode=True)
+    assert _operate(c, "change_setting", key="warmUpMinutes", value=3) == {
+        "warmUpMinutes": 3}
+
+
+def test_export_scan(make, scan, tmp_path):
+    c = make()
+    out = _call(c, "export_scan", session_id=scan)
+    assert Path(out["csv"]).parent == tmp_path / "data"
+    assert Path(out["csv"]).name == "20261201_120000_owTEST_export.csv"
+    assert Path(out["csv"]).stat().st_size > 0
+    assert Path(out["notes"]).read_text(encoding="utf-8").strip() == "resting"
+    assert "No scan" in _call(c, "export_scan", session_id=scan + 5)
+
+
+def test_show_scan(make, scan, monkeypatch):
+    c = make()
+    opened = []
+    monkeypatch.setattr(c, "loadPastScan", lambda *a: opened.append(a))
+    assert _operate(c, "show_scan", session_id=scan)["showing"] == (
+        "20261201_120000_owTEST")
+    assert opened == [(scan, "20261201_120000_owTEST")]
+    assert "No scan has run" in _operate(c, "show_scan")
+
+
+def test_the_audit_log_can_be_read_and_nothing_removes_it(make, page):
+    c = make()
+    page(c, refusal="No scan is running.")
+    _operate(c, "stop_scan")
+    count = c._audit._conn.execute("SELECT COUNT(*) FROM logs").fetchone()[0]
+    entries = _call(c, "read_audit_log", event_type="mcp_action")["entries"]
+    assert [e["details"]["tool"] for e in entries] == ["stop_scan"]
+    assert entries[0]["event"] == "mcp_action" and entries[0]["time"]
+    # Reading adds an entry, like opening the log in the app does.
+    assert _events(c, "audit_log_viewed")[-1]["source"] == "mcp"
+    after = c._audit._conn.execute("SELECT COUNT(*) FROM logs").fetchone()[0]
+    assert after == count + 1
+
+
+def test_status_carries_what_an_operator_sees(make):
+    c = make()
+    c.noteScanSettings(129, 0, 0)
+    c.notify("Left sensor disconnected.", "warning")
+    c.notify("Scan saved.", "info")
+    status = _call(c, "get_status")
+    assert status["next_scan"] == {
+        "left_cameras": [1, 8], "right_cameras": [], "duration_s": None}
+    assert [m["text"] for m in status["recent_warnings_and_errors"]] == [
+        "Left sensor disconnected."]
+    assert status["subject"].startswith("ow")
 
 
 def test_status(make):
@@ -297,7 +514,7 @@ def test_bad_arguments_are_explained(make, scan, tool, args, message):
 
 
 def test_unknown_tool(make):
-    body = _post(make(), _rpc("tools/call", {"name": "start_scan"}))[1]
+    body = _post(make(), _rpc("tools/call", {"name": "delete_scan"}))[1]
     assert body["error"]["code"] == -32602
 
 
