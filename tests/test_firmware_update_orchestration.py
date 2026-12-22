@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+import firmware_update_errors
 import motion_connector
 from motion_connector import (
     MotionConnector, RUNNING, READY, DISCONNECTED, CONSOLE_CONNECTED,
@@ -18,6 +19,8 @@ def _no_network_check(monkeypatch):
     # Unit tests must not hit GitHub. _maybe_check_firmware_update may spawn a
     # background thread; stub check_latest so it returns immediately with no emit.
     monkeypatch.setattr(motion_connector, "check_latest", lambda kind, **_: None)
+    # Never enumerate real USB for the #798 "already in DFU" pre-check.
+    monkeypatch.setattr(firmware_update_errors, "dfu_devices_present", lambda: 0)
 
 
 def _connector(tmp_path, dev_mode=True, clinical=False):
