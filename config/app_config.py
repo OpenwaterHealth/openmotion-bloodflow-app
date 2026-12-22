@@ -151,6 +151,14 @@ APP_CONFIG = {
     # 20-2200. Writes the TA driver's pulse_width register at scan start.
     "altLaserPulseWidthEnabled": False,
     "altLaserPulseWidthUsec": 500,
+    # Warm-up mode (1.7): the first scan or check of each app launch first
+    # runs the cameras for warmUpMinutes with the laser trigger off, the
+    # seed CW current at 0, the app's TEC setpoint unwritten and the console
+    # fan off, then loads the laser and starts. Persisted (unlike the other
+    # engineering keys) because the hold starts at console connect, before
+    # anyone can unlock engineering mode. Ignored on a plain clinical build.
+    "warmUpEnabled": False,
+    "warmUpMinutes": 5,
     # Beta/prerelease channel for both updaters; effective only in a
     # Research build with engineering mode unlocked.
     "downloadBetaUpdates": False,
@@ -274,6 +282,9 @@ PREFERENCE_KEYS = frozenset({
     # the raw CSVs, re-checked at scan start and in the viewer.
     "motionShadingEnabled", "motionAccelYellowG", "motionAccelRedG",
     "motionGyroYellowDps", "motionGyroRedDps",
+    # Warm-up mode: decided at console connect, so it must outlive the
+    # engineering unlock that sets it. A plain clinical build ignores it.
+    "warmUpEnabled", "warmUpMinutes",
 })
 
 STATE_KEYS = frozenset({
