@@ -148,6 +148,7 @@ SCAN_DURATION_MIN = 10
 SCAN_DURATION_SEC = SCAN_DURATION_MIN * 60
 CHECK_WAIT_SEC    = 120                       # Check completes within ~2 min
 CHECK_START_TIMEOUT_SEC = 20                  # a healthy Check logs "started" in ~1s
+CHECK_PREP_TIMEOUT_SEC  = 300                 # FPGA programming before the Check (see below)
 SCAN_START_TIMEOUT_SEC  = 30                  # scan launch (pipeline build) can take ~10s
 SCAN_POLL_SEC     = 10
 SCAN_MAX_WAIT_SEC = SCAN_DURATION_SEC + 180   # scan + 3-min buffer
@@ -180,6 +181,18 @@ def _sensor_picker_enabled(combobox_index: int, timeout: float = 15.0) -> bool:
 # instead of blindly burning the full CHECK_WAIT_SEC budget.
 RE_CHECK_STARTED = re.compile(r"Contact-quality check started")
 RE_CHECK_ENDED   = re.compile(r"Contact-quality check ended")
+
+# Before the Check can start, ScanWorkflow powers the cameras and programs
+# all 16 camera FPGAs. On release sensors that takes ~0.5 s per camera and
+# "check started" follows the click within seconds. On some RMA/customer
+# sensors (seen 2026-10-29 with sensor fw 1.8.2, serial "unprogrammed") the
+# left sensor takes 11-14 s PER camera, ~100 s in all, and once it hit
+# "Camera configure workflow error: left: No response in async mode". So
+# test_11 fails fast only when NOTHING happens after the click; while the
+# programming lines keep coming it waits up to CHECK_PREP_TIMEOUT_SEC.
+RE_CHECK_PREP       = re.compile(r"Powering on cameras before programming FPGAs|"
+                                 r"(Programming|Configuring) (left|right) camera")
+RE_CHECK_PREP_ERROR = re.compile(r"Camera configure workflow error: .*")
 
 # The connector logs the launched scan with its ACTUAL configured duration,
 # e.g. "=== Full scan started: subject=owXXXX duration=120s left=0xFF ... ===".
@@ -237,6 +250,20 @@ STATE: dict = {
 # ─────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────
+def _last_match(pattern: re.Pattern, log_path: Path, start_off: int) -> str | None:
+    """The LAST line matching ``pattern`` in ``log_path`` from ``start_off``."""
+    last = None
+    try:
+        with log_path.open("r", encoding="utf-8", errors="replace") as f:
+            f.seek(start_off)
+            for line in f:
+                if pattern.search(line):
+                    last = line.strip()
+    except OSError:
+        pass
+    return last
+
+
 def _resolve_data_dir() -> Path:
     """Return the directory the app writes scan output (CSVs + scans.db) into.
 
@@ -910,13 +937,53 @@ class TestHappyPathFull:
             started = wait_for_pattern(
                 RE_CHECK_STARTED, log_path, start_off, CHECK_START_TIMEOUT_SEC
             )
-            assert started, (
-                f"No 'Contact-quality check started' line appeared in the "
-                f"app log within {CHECK_START_TIMEOUT_SEC}s of clicking "
-                f"Check (a healthy run logs it in ~1s). The Check button "
-                f"click did not register, or the app is unresponsive — "
-                f"check {log_path} for the last logged activity."
-            )
+            if not started:
+                # Not started yet: is the app at least programming the
+                # camera FPGAs? If so, keep waiting (slow RMA sensors).
+                prep = wait_for_pattern(RE_CHECK_PREP, log_path, start_off, 1)
+                assert prep, (
+                    f"No 'Contact-quality check started' line and no camera "
+                    f"FPGA programming appeared in the app log within "
+                    f"{CHECK_START_TIMEOUT_SEC}s of clicking Check (a healthy "
+                    f"run logs 'started' in ~1s). The Check button click did "
+                    f"not register, or the app is unresponsive — check "
+                    f"{log_path} for the last logged activity."
+                )
+                log.info(f"  Check not started yet, cameras being programmed: "
+                         f"{prep.strip()}")
+                prep_t0 = time.time()
+                last_report = 0
+                while time.time() - prep_t0 < CHECK_PREP_TIMEOUT_SEC:
+                    started = wait_for_pattern(RE_CHECK_STARTED, log_path,
+                                               start_off, SCAN_POLL_SEC)
+                    if started:
+                        break
+                    if not is_app_alive():
+                        pytest.fail("App closed while programming camera "
+                                    "FPGAs before the Check.")
+                    err = wait_for_pattern(RE_CHECK_PREP_ERROR, log_path,
+                                           start_off, 1)
+                    if err:
+                        pytest.fail(
+                            f"Camera FPGA programming failed before the Check "
+                            f"could start ({time.time() - prep_t0:.0f}s after "
+                            f"the click): {err.strip()}"
+                        )
+                    elapsed = int(time.time() - prep_t0)
+                    if elapsed - last_report >= 30:
+                        last_report = elapsed
+                        last = _last_match(RE_CHECK_PREP, log_path, start_off)
+                        log.info(f"  Programming cameras... {elapsed}/"
+                                 f"{CHECK_PREP_TIMEOUT_SEC}s — last: "
+                                 f"{(last or '?')[:110]}")
+                assert started, (
+                    f"Camera FPGA programming did not finish within "
+                    f"{CHECK_PREP_TIMEOUT_SEC}s of clicking Check, so the "
+                    f"Check never started. Last activity: "
+                    f"{_last_match(RE_CHECK_PREP, log_path, start_off)}"
+                )
+                log.info(f"  Cameras programmed in "
+                         f"{time.time() - prep_t0 + CHECK_START_TIMEOUT_SEC:.0f}s.")
             log.info(f"  Check started: {started.strip()}")
 
         elapsed = 0

@@ -117,6 +117,14 @@ def pytest_configure(config):
     # _from_source_mode() helper picks it up without further plumbing.
     if config.getoption("--from-source"):
         os.environ["OPENWATER_FROM_SOURCE"] = "1"
+    # pytest.ini's ``--junitxml=test_logs/results.xml`` is resolved against
+    # the shell's cwd, so a run launched from the repo root wrote
+    # <root>/test_logs/results.xml while _write_hil_report read the stale
+    # tests/test_logs/results.xml and reported the PREVIOUS run's results
+    # (2026-10-29). Pin it to LOG_DIR; this hook runs before the junitxml
+    # plugin's own pytest_configure, which is where the path is consumed.
+    if getattr(config.option, "xmlpath", None):
+        config.option.xmlpath = str(LOG_DIR / "results.xml")
 
 
 _class_failures = {}
