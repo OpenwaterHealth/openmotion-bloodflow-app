@@ -311,3 +311,106 @@ def test_export_carries_quality_flag_lists(tmp_path):
         rows = {int(r["frame_id"]): r for r in csv.DictReader(fh)}
     assert {fid: r["quality_l1"] for fid, r in rows.items()} == stored
     assert all(r["quality_r1"] == "" for r in rows.values())
+
+
+# ── IMU motion columns (#807) ─────────────────────────────────────────
+
+def _imu_connector(tmp_path, db_path, **cfg):
+    c = _connector(tmp_path, scan_db_path=db_path)
+    c._app_config.update(cfg)
+    return c
+
+
+def _capture_kwargs(monkeypatch, fake):
+    import omotion.SessionPlayback as sp
+    calls = []
+
+    def _wrapped(*a, **k):
+        calls.append(k)
+        return fake(*a, **k)
+
+    _wrapped.__signature__ = __import__("inspect").signature(fake)
+    monkeypatch.setattr(sp, "materialize_corrected_csv", _wrapped)
+    return calls
+
+
+def _sdk_with_imu(db_path, session_id, output_path, *,
+                  include_quality=False, include_imu=False):
+    open(output_path, "w").close()
+
+
+def _sdk_without_imu(db_path, session_id, output_path, *,
+                     include_quality=False):
+    open(output_path, "w").close()
+
+
+@pytest.mark.parametrize("cfg, expect_imu", [
+    ({"clinicalMode": False, "engineeringMode": False}, True),
+    ({"clinicalMode": True, "engineeringMode": True}, True),
+    ({"clinicalMode": True, "engineeringMode": False}, False),
+])
+def test_export_imu_columns_follow_the_research_gate(
+        tmp_path, monkeypatch, cfg, expect_imu):
+    """Research, or clinical with the engineering unlock, gets the IMU
+    columns (#43 gate); a plain clinical build doesn't."""
+    db_path = str(tmp_path / "scans.db")
+    sid = _session(db_path, "scanA", 1.0)
+    c = _imu_connector(tmp_path, db_path, **cfg)
+    calls = _capture_kwargs(monkeypatch, _sdk_with_imu)
+
+    assert c._export_scan_csv_sync(sid, str(tmp_path / "one.csv"))
+    c._export_scans_sync([sid], str(tmp_path))
+    assert len(calls) == 2
+    for kw in calls:
+        assert kw.get("include_quality") is True
+        assert kw.get("include_imu", False) is expect_imu
+
+
+def test_export_works_on_an_sdk_without_include_imu(tmp_path, monkeypatch):
+    """An SDK whose materialize_corrected_csv predates include_imu
+    still exports, without the IMU columns."""
+    db_path = str(tmp_path / "scans.db")
+    sid = _session(db_path, "scanA", 1.0)
+    c = _imu_connector(tmp_path, db_path, clinicalMode=False)
+    calls = _capture_kwargs(monkeypatch, _sdk_without_imu)
+
+    assert c._export_scan_csv_sync(sid, str(tmp_path / "one.csv"))
+    assert calls == [{"include_quality": True}]
+
+
+def test_export_writes_imu_columns_end_to_end(tmp_path):
+    """With the real SDK: the per-frame IMU averages stored on
+    session_data come out as imu_*_left/right columns."""
+    import csv
+    import inspect
+    from omotion.SessionPlayback import materialize_corrected_csv
+    if "include_imu" not in inspect.signature(
+            materialize_corrected_csv).parameters:
+        pytest.skip("installed SDK predates include_imu (sdk#368)")
+
+    db_path = str(tmp_path / "scans.db")
+    db = ScanDatabase(db_path=db_path)
+    sid = db.create_session(
+        session_label="scanA", session_start=1.0, session_notes=None,
+        session_meta={"data_semantics": "final",
+                      "sdk_flags": {"reduced_mode": False}})
+    db.insert_session_data_rows([
+        {"session_id": sid, "side": side, "cam_id": 0, "frame_id": 10,
+         "timestamp_s": 0.25, "bfi": 4.0, "bvi": 6.0, "mean": 100.0,
+         "contrast": 0.02, "temp": None, "quality": "ok",
+         "imu_n_samples": 1, "imu_accel_dev_g": 0.01 * (side + 1),
+         "imu_gyro_dps": 2.0 * (side + 1)}
+        for side in (0, 1)
+    ])
+    db.close()
+    c = _imu_connector(tmp_path, db_path, clinicalMode=False)
+    out = str(tmp_path / "scanA_export.csv")
+
+    assert c._export_scan_csv_sync(sid, out)
+    with open(out, newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    assert len(rows) == 1
+    assert rows[0]["imu_n_samples_left"] == "1"
+    assert float(rows[0]["imu_accel_dev_g_left"]) == pytest.approx(0.01)
+    assert float(rows[0]["imu_gyro_dps_right"]) == pytest.approx(4.0)
+    assert float(rows[0]["bfi_l1"]) == pytest.approx(4.0)

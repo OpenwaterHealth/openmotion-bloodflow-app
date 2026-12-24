@@ -57,7 +57,9 @@ either side of it. The live plot during a scan shows a quicker estimate
 that can differ slightly from these values.
 
 The file has one of two layouts. Which one you get depends on the build that
-**recorded** the scan, not the build you export from.
+**recorded** the scan, not the build you export from. A Research build (or a
+Clinical build with engineering mode unlocked) also appends six
+[motion columns](#motion-columns) to either layout.
 
 ### Research layout (98 columns)
 
@@ -101,6 +103,27 @@ module is covered: BFI is still computed, BVI is not. The Clinical layout has
 no quality columns, so nothing in the file marks such a cell: treat a `0.0`
 in a Clinical export as possibly missing. The Research layout leaves the
 cell empty.
+
+### Motion columns
+
+Added at the end of the row, after every column above, when you export from a
+Research build or from a Clinical build with engineering mode unlocked. A
+plain Clinical build leaves them out. They hold the sensor's IMU motion over
+each frame, the same values the plot's movement shading is drawn from.
+
+| Column | Meaning |
+|---|---|
+| `imu_n_samples_left` | How many IMU samples from the left module fell in this frame's interval (since that module's previous frame). Usually 1, sometimes 0 or 2: the IMU and the cameras both run at 40 Hz, on separate clocks. |
+| `imu_accel_dev_g_left` | Mean, over those samples, of how far the acceleration vector sits from its own 2 s average, in g. Gravity and a constant tilt cancel out, so a still sensor reads near 0. |
+| `imu_gyro_dps_left` | Mean, over those samples, of the rotation rate magnitude, in degrees per second (no bias removal, so a still sensor reads slightly above 0). |
+| `imu_n_samples_right`, `imu_accel_dev_g_right`, `imu_gyro_dps_right` | The same for the right module. |
+
+- When `imu_n_samples` is `0` the two averages for that module are empty. To
+  smooth over several frames, weight each frame by its `imu_n_samples`.
+- All three cells are empty for a module whose IMU wasn't streaming, and for
+  every row of a scan recorded before the app stored IMU motion.
+- These are averages per frame. For every individual IMU sample, use the
+  [IMU CSV](#imu-csv).
 
 ### Rows
 
@@ -179,6 +202,8 @@ exported values, and they follow the warning's timing:
   database didn't store camera temperature until then.
 - Scans recorded before the database stored per-frame frame numbers can't be
   exported. The export reports an error.
+- Scans recorded before the app stored per-frame IMU motion (#783) have empty
+  motion columns.
 
 ### Reading an export
 

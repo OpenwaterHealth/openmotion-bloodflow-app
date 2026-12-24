@@ -90,7 +90,8 @@ def test_exports_finished_scan_into_data_dir(tmp_path, materialize):
     expected = os.path.join(c._data_root, "20260923_120000_S1_export.csv")
     assert len(materialize) == 1
     assert materialize[0][0] == sid
-    assert materialize[0][2] == {"include_quality": True}  # same as History
+    assert materialize[0][2] == {"include_quality": True,
+                                 "include_imu": True}  # same as History
     assert os.path.isfile(expected)
     assert not os.path.exists(expected + ".partial")
 
